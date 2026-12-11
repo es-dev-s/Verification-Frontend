@@ -20,7 +20,43 @@ import { SpecialisationCard } from "./SpecialisationCard";
 import { AssociateFallbackCard } from "./AssociateFallbackCard";
 import { FOCUS_RING } from "./UploadTile";
 import { Gate1Box } from "./Gate1Box";
-import { BusinessDegreeBanner, NotUsedForAssessmentNote } from "./BusinessDegree";
+import {
+  hideAnzscoForBusinessDegree,
+  hideAnzscoForDurationUnknown,
+  hideAnzscoForFieldNotListed,
+  nonEngineeringCategory,
+} from "@/lib/businessDegree";
+import {
+  etDualScoreNote,
+  familyPrimaryTitle,
+  isAssessorSelectedOccupation,
+  resolveDisplayOwnMatchPct,
+} from "@/lib/occupationScoreDisplay";
+import {
+  buildOccupationCards,
+  checkDisplayScore,
+  familyRowFor,
+  formatPts,
+  formatScorePct,
+  occupationCardTieNote,
+  orderOccupationCards,
+  preferredAssessmentViewingCode,
+  trackPrioritiesFromGate1,
+  type RankableOccupationCard,
+} from "@/lib/occupationCardRank";
+import {
+  confidenceBand,
+  confidenceBandLabel,
+  determinationDisplayLabel,
+  determinationFor,
+} from "@/lib/scoreLabels";
+import { EtDualScoreLine } from "./EtDualScoreLine";
+import {
+  BusinessDegreeBanner,
+  DurationUnknownBanner,
+  FieldNotListedBanner,
+  NotUsedForAssessmentNote,
+} from "./BusinessDegree";
 import { LateralEntryLine } from "./LateralEntryCard";
 import { ManualOccupationPicker } from "./ManualOccupationPicker";
 import { QualificationEvidenceBox } from "./QualificationEvidenceBox";
@@ -137,52 +173,77 @@ function methodBadge(method: SubjectMatchRow["method"]): {
   }
 }
 
+/** Confidence badge from FINAL displayed score (Bug D — never use a stale stored band). */
+function confidenceBadgeFromScore(scorePct: number | null | undefined): {
+  label: string;
+  className: string;
+  band: "high" | "medium" | "low";
+} | null {
+  if (scorePct == null || !Number.isFinite(scorePct)) return null;
+  const band = confidenceBand(scorePct);
+  const label = confidenceBandLabel(band);
+  if (!band || !label) return null;
+  switch (band) {
+    case "high":
+      return { label, className: "bg-success-soft text-success", band };
+    case "medium":
+      return { label, className: "bg-brand-soft text-brand-dark", band };
+    case "low":
+      return {
+        label,
+        className: "bg-[var(--warning-soft)] text-[var(--warning-ink)]",
+        band,
+      };
+  }
+}
+
 function confidenceBadge(confidence: AnzscoCandidate["confidence"] | AssessmentResult["confidence"]): {
   label: string;
   className: string;
 } | null {
+  // Legacy path — prefer confidenceBadgeFromScore with the card %.
   if (!confidence) return null;
-  switch (confidence) {
-    case "high":
-      return {
-        label: "High",
-        className: "bg-success-soft text-success",
-      };
-    case "medium":
-      return {
-        label: "Medium",
-        className: "bg-brand-soft text-brand-dark",
-      };
-    case "low":
-      return {
-        label: "Low",
-        className: "bg-[var(--warning-soft)] text-[var(--warning-ink)]",
-      };
-    default:
-      return null;
-  }
+  const fake =
+    confidence === "high" ? 78 : confidence === "medium" ? 52 : confidence === "low" ? 35 : null;
+  return confidenceBadgeFromScore(fake);
 }
 
 /** Fallback numeric score when API field is missing (cached legacy results). */
 function resolveConfidenceScore(c: AnzscoCandidate): number {
   if (typeof c.confidenceScore === "number" && Number.isFinite(c.confidenceScore)) {
-    return Math.max(0, Math.min(100, Math.round(c.confidenceScore)));
+    return Math.max(0, Math.min(100, Math.round(c.confidenceScore * 10) / 10));
   }
   const coverage = c.corePct * 0.65 + c.foundationalPct * 0.35;
-  if (c.confidence === "high") return Math.round(78 + coverage * 0.18);
-  if (c.confidence === "medium") return Math.round(52 + coverage * 0.22);
-  if (c.confidence === "low") return Math.round(35 + coverage * 0.15);
-  return Math.round(8 + coverage * 0.34);
+  if (c.confidence === "high") return Math.round((78 + coverage * 0.18) * 10) / 10;
+  if (c.confidence === "medium") return Math.round((52 + coverage * 0.22) * 10) / 10;
+  if (c.confidence === "low") return Math.round((35 + coverage * 0.15) * 10) / 10;
+  return Math.round((8 + coverage * 0.34) * 10) / 10;
 }
 
 function formatConfidencePct(score: number): string {
-  return `${Math.round(score)}%`;
+  return formatScorePct(score);
 }
 
-/** Family-adjusted % (one decimal when needed, e.g. 67.5%). */
+/** Family-adjusted % — shared 1-decimal formatter. */
 function formatAdjustedPct(score: number): string {
-  const r = Math.round(score * 10) / 10;
-  return `${Number.isInteger(r) ? r : r.toFixed(1)}%`;
+  return formatScorePct(score);
+}
+
+function selectedBadgeLabel(source: "assessor" | "user" | undefined) {
+  return source === "user" ? "User-selected" : "Assessor-selected occupation";
+}
+
+/** Full-width line under the title when a related-field mismatch penalty was applied. */
+function fieldMismatchLine(c: AnzscoCandidate) {
+  const pts = c.fieldMismatchPenalty;
+  const reason = c.fieldMismatchReason?.trim();
+  if (pts == null || !reason) return null;
+  const body = reason.charAt(0).toLowerCase() + reason.slice(1);
+  return (
+    <p className="mt-1 text-[10px] leading-snug text-[#b45309] [overflow-wrap:normal] [word-break:normal]">
+      −{formatPts(pts)} pts: {body}
+    </p>
+  );
 }
 
 /** Tier / unit coverage lines for a candidate card. */
@@ -242,8 +303,20 @@ function CandidateMetrics({
 function determinationLabel(
   determination: AnzscoCandidate["determination"] | AssessmentResult["determination"] | undefined,
 ): string | null {
-  if (!determination || determination === "no_match") return null;
-  return determination.replace(/_/g, " ");
+  return determinationDisplayLabel(determination ?? null);
+}
+
+function determinationLabelFromScore(scorePct: number | null | undefined): string | null {
+  if (scorePct == null || !Number.isFinite(scorePct)) return null;
+  return determinationDisplayLabel(determinationFor(scorePct));
+}
+
+function determinationDowngradeNote(c: AnzscoCandidate | null | undefined): string | null {
+  const notes = c?.qualificationNotes ?? [];
+  const hit = notes.find(
+    (n) => /capstone/i.test(n) || /qualification check capped/i.test(n),
+  );
+  return hit ?? null;
 }
 
 function isScoringMatch(m: SubjectMatchRow): boolean {
@@ -265,6 +338,10 @@ function lightNormalize(name: string): string {
 
 /** Gate 1 stops scoring (an assessor-selected occupation re-opens it). */
 function isGateBlocked(assessment: AssessmentResult | null | undefined): boolean {
+  // Business / Others never show ANZSCO cards, even if an older save locked one.
+  if (assessment?.gate1?.businessDegree) return true;
+  if (assessment?.gate1?.durationUnknown) return true;
+  if (assessment?.gate1?.fieldNotListed) return true;
   return gateBlocksScoring(assessment);
 }
 
@@ -627,19 +704,21 @@ function CheckTierList({
 /** Result of an assessor ANZSCO check (read-only; same card style as the occupation cards). */
 function CheckResultCard({
   check,
+  displayedScore,
   onClose,
   onShowPriorStudy,
   onContinue,
   continueBusy,
 }: {
   check: OccupationCheck;
+  displayedScore: number;
   onClose: () => void;
   onShowPriorStudy?: () => void;
   onContinue?: (occupation: string) => void;
   continueBusy?: boolean;
 }) {
   const c = check.candidate;
-  const conf = confidenceBadge(c.confidence);
+  const conf = confidenceBadgeFromScore(displayedScore);
   const tier1 = groupMatchedByRubric(c.matches, "tier1");
   const tier2 = groupMatchedByRubric(c.matches, "tier2");
   return (
@@ -661,7 +740,7 @@ function CheckResultCard({
               </span>
             ) : null}
           </div>
-          <p className="mt-2 break-words text-base font-semibold leading-snug text-ink">
+          <p className="mt-2 text-base font-semibold leading-snug text-ink [overflow-wrap:normal] [word-break:normal]">
             {c.title}
             <span className="font-mono tabular-nums"> · {c.anzscoCode}</span>
           </p>
@@ -670,7 +749,7 @@ function CheckResultCard({
         </div>
         <div className="flex shrink-0 items-start gap-2">
           <p className="font-mono text-2xl font-semibold tabular-nums text-brand-deeper">
-            {formatAdjustedPct(resolveConfidenceScore(c))}
+            {formatAdjustedPct(displayedScore)}
           </p>
           <button
             type="button"
@@ -735,12 +814,14 @@ const ENGINEERING_MANAGER_ID = "engineering-manager";
 /** Always-on assessor check: score any ANZSCO on the saved subjects (nothing is saved). Opens in a popup. */
 function AnzscoCheck({
   onCheck,
+  cards,
   onEngineeringManager,
   onShowPriorStudy,
   onContinue,
   continueBusy,
 }: {
   onCheck: (occupationId: string) => Promise<OccupationCheck>;
+  cards: readonly RankableOccupationCard[];
   onEngineeringManager?: (answers?: EmAnswers) => Promise<EngineeringManagerResult>;
   onShowPriorStudy?: () => void;
   onContinue?: (occupation: string) => void;
@@ -858,6 +939,12 @@ function AnzscoCheck({
                 {result ? (
                   <CheckResultCard
                     check={result}
+                    displayedScore={checkDisplayScore(
+                      cards,
+                      result.candidate.anzscoCode,
+                      result.candidate.title,
+                      resolveConfidenceScore(result.candidate),
+                    )}
                     onClose={clear}
                     onContinue={
                       onContinue
@@ -1166,6 +1253,78 @@ function VocationalBreakdown({ detail }: { detail: VocationalAssessmentDetail })
   );
 }
 
+function BelowFloorReview({
+  routing,
+  unclassifiedCount,
+  canContinue,
+}: {
+  routing: NonNullable<AssessmentResult["workflowRouting"]>;
+  unclassifiedCount: number;
+  canContinue: boolean;
+}) {
+  const score = Math.round(routing.highestConfidence);
+  const floor = routing.minConfidence;
+  const chosen = routing.topScores?.[0];
+  const others = (routing.topScores ?? []).slice(1);
+  const extraFactors = (routing.factors ?? []).filter((f) => f !== "Weak subject matching");
+  return (
+    <section
+      role="status"
+      aria-label="Manual review"
+      className="overflow-hidden rounded-2xl border border-line bg-card"
+    >
+      <div className="flex items-start justify-between gap-4 bg-[var(--warning-soft)] px-4 py-3.5 sm:px-5">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--warning-ink)]">
+            Manual review
+          </p>
+          <h2 className="mt-1 text-base font-semibold leading-snug text-ink">
+            {chosen ? chosen.title : "Below the recommendation floor"}
+          </h2>
+          {chosen ? (
+            <p className="mt-0.5 font-mono text-xs tabular-nums text-[var(--warning-ink)]">
+              {chosen.anzscoCode}
+            </p>
+          ) : null}
+        </div>
+        <div className="shrink-0 text-right">
+          <p className="font-mono text-2xl font-semibold tabular-nums leading-none text-[var(--warning-ink)]">
+            {score}%
+          </p>
+          <p className="mt-1 text-[11px] tabular-nums text-ink-muted">Floor {floor}%</p>
+        </div>
+      </div>
+      <div className="space-y-2 px-4 py-3.5 text-sm leading-snug text-ink sm:px-5">
+        <p>
+          {score}% is below the {floor}% floor.
+          {unclassifiedCount > 0
+            ? ` ${unclassifiedCount} transcript subjects are not on this occupation's list, so they stay unclassified and do not raise the score.`
+            : " Subject coverage is too thin to recommend this occupation automatically."}
+        </p>
+        {extraFactors.length ? (
+          <p className="text-xs text-ink-muted">{extraFactors.join(" · ")}</p>
+        ) : null}
+        {others.length ? (
+          <ul className="space-y-0.5 text-xs text-ink-muted">
+            {others.map((s) => (
+              <li key={s.anzscoCode} className="font-mono tabular-nums">
+                {s.title} · {s.anzscoCode} · {s.confidenceScore}%
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <p className="text-ink-muted">
+          {routing.allowRisk
+            ? "This choice stays flagged for manual review. Risk can still run."
+            : canContinue
+              ? "Continue with the occupation below to open Risk. The case remains in manual review."
+              : "Risk stays blocked for this occupation."}
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function variantsEmptyMessage(catalog: RubricSubjectCatalogEntry | undefined): string {
   if (!catalog) return "Variant list not available for this subject.";
   if (!catalog.variants.length) return "No naming variants listed for this subject.";
@@ -1205,56 +1364,38 @@ export function Step3Assessment({
     [assessment],
   );
 
-  // Family rules (API): primary first, alternatives by adjusted confidence.
+  // Family rules (API) supply adjusted %; Issue 6 orders cards by displayed score.
   const family = assessment?.familyAdjustment ?? null;
-  const adjByCode = useMemo(
-    () => new Map((family?.occupations ?? []).map((o) => [o.anzscoCode, o])),
-    [family],
-  );
-  const recommendedCandidate = useMemo(() => {
-    if (!candidates.length) return null;
-    const recommended = candidates.filter((c) => c.recommended);
-    const pool = recommended.length ? recommended : candidates;
-    return [...pool].sort(
-      (a, b) => resolveConfidenceScore(b) - resolveConfidenceScore(a),
-    )[0] ?? null;
-  }, [candidates]);
-  const primaryCandidate = useMemo(
-    () =>
+  const rankCtx = useMemo(() => {
+    const usedQual = (assessment?.gate1?.qualifications ?? []).find((q) => q.used);
+    return {
+      degreeTitle:
+        usedQual?.title ??
+        assessment?.gate1?.qualificationUsed ??
+        assessment?.degreeField?.sourceTitle ??
+        null,
+      fieldOfStudy: assessment?.degreeField?.label ?? null,
+      // Same priority numbers Gate1Box shows — per track, not array index.
+      trackPriorities: trackPrioritiesFromGate1(assessment?.gate1?.tracks),
+    };
+  }, [assessment]);
+  const orderedCards = useMemo(() => {
+    if (!candidates.length && !family?.maybeSuitable) return [] as RankableOccupationCard[];
+    return orderOccupationCards(buildOccupationCards(candidates, family), rankCtx);
+  }, [candidates, family, rankCtx]);
+  /** Score leader after Gate 1 track priority (PE = 1 before ET = 2 on a score tie). */
+  const featuredCard = orderedCards[0] ?? null;
+  const secondaryCards = orderedCards.slice(1);
+  const secondaryCount = secondaryCards.length;
+  const primaryCandidate = useMemo(() => {
+    if (featuredCard?.candidate) return featuredCard.candidate;
+    if (featuredCard?.kind === "et" && featuredCard.candidate) return featuredCard.candidate;
+    return (
       (family ? candidates.find((c) => c.anzscoCode === family.primaryCode) : null) ??
-      recommendedCandidate,
-    [family, candidates, recommendedCandidate],
-  );
-  const alternativeCandidates = useMemo(() => {
-    if (!primaryCandidate) return [];
-    // ET shown once, as the Maybe Suitable card.
-    const etCode = family?.maybeSuitable?.inCandidates
-      ? family.maybeSuitable.anzscoCode
-      : null;
-    const order = new Map((family?.occupations ?? []).map((o, i) => [o.anzscoCode, i]));
-    const listed = new Map(candidates.map((c, i) => [c.anzscoCode, i]));
-    return candidates
-      .filter((c) => c.anzscoCode !== primaryCandidate.anzscoCode && c.anzscoCode !== etCode)
-      .sort((a, b) => {
-        if (a.suggestionStatus && b.suggestionStatus) {
-          return (listed.get(a.anzscoCode) ?? 99) - (listed.get(b.anzscoCode) ?? 99);
-        }
-        return (order.get(a.anzscoCode) ?? 99) - (order.get(b.anzscoCode) ?? 99);
-      });
-  }, [family, candidates, primaryCandidate]);
-
-  // Top matches grid layout (UI only). Primary in column 1; alternatives and
-  // ET (Maybe Suitable) fill columns 2-3. With alternatives + ET, the primary
-  // spans both rows and the last card spans columns 2-3 underneath.
-  const hasMaybeSuitable = Boolean(family?.maybeSuitable);
-  const secondaryCount = alternativeCandidates.length + (hasMaybeSuitable ? 1 : 0);
-  /** Primary + 1 alternative + ET: alternative on top, ET below, both spanning cols 2-3. */
-  const stackSecondaries = hasMaybeSuitable && alternativeCandidates.length === 1;
-  const primarySpansRows = secondaryCount >= 3 || stackSecondaries;
-  /** Index of an alternative that spans cols 2-3 on the second row (3 alternatives, no ET). */
-  const wideAlternativeIndex =
-    stackSecondaries ? 0 : !hasMaybeSuitable && secondaryCount === 3 ? 2 : -1;
-
+      candidates[0] ??
+      null
+    );
+  }, [featuredCard, family, candidates]);
   const [viewingCode, setViewingCode] = useState<string | null>(null);
   const [priorOpen, setPriorOpen] = useState(false);
   const showPriorStudy = () => {
@@ -1271,6 +1412,8 @@ export function Step3Assessment({
     tier: "tier1" | "tier2";
   } | null>(null);
 
+  const assessorSelectedCode = assessment?.assessorSelected?.anzscoCode ?? null;
+
   useEffect(() => {
     if (!candidates.length) {
       setViewingCode(null);
@@ -1279,18 +1422,37 @@ export function Step3Assessment({
       return;
     }
     setViewingCode((prev) =>
-      prev && candidates.some((c) => c.anzscoCode === prev)
-        ? prev
-        : (primaryCandidate ?? candidates[0]!).anzscoCode,
+      preferredAssessmentViewingCode(
+        candidates.map((c) => c.anzscoCode),
+        {
+          prev,
+          assessorSelectedCode,
+          featuredCode: featuredCard?.anzscoCode ?? primaryCandidate?.anzscoCode,
+        },
+      ),
     );
-    setConfirmedCode(null);
+    setConfirmedCode((prev) => {
+      if (
+        assessorSelectedCode &&
+        candidates.some((c) => c.anzscoCode === assessorSelectedCode)
+      ) {
+        return assessorSelectedCode;
+      }
+      return prev && candidates.some((c) => c.anzscoCode === prev) ? prev : null;
+    });
     setDetailSubject(null);
-  }, [candidates, primaryCandidate]);
+  }, [candidates, primaryCandidate, featuredCard?.anzscoCode, assessorSelectedCode]);
 
   const gateBlocked = isGateBlocked(assessment);
   const noSubjects = (assessment?.extractedSubjects ?? []).length === 0;
   const businessDegree = assessment?.gate1?.businessDegree ?? null;
-  const notUsedQualifications = businessDegree
+  const durationUnknown = assessment?.gate1?.durationUnknown ?? null;
+  const fieldNotListed = assessment?.gate1?.fieldNotListed ?? null;
+  const hideAnzsco =
+    hideAnzscoForBusinessDegree(assessment) ||
+    hideAnzscoForDurationUnknown(assessment) ||
+    hideAnzscoForFieldNotListed(assessment);
+  const notUsedQualifications = businessDegree || durationUnknown || fieldNotListed
     ? []
     : (assessment?.gate1?.qualifications ?? []).filter((q) => q.notUsedForAssessment);
   const notUsedLevels = new Set<string>(
@@ -1304,15 +1466,16 @@ export function Step3Assessment({
     ? extractedSubjects.filter((s) => notUsedLevels.has(s.qualification))
     : [];
   // "Check an ANZSCO" button + popup: sits on the Top matches header (or alone at the top when that is hidden).
-  // Never for a business degree: its Continue would lock an occupation without manual review.
+  // Never for a business degree: no ANZSCO (including ET) may be suggested or locked.
   const anzscoCheck =
     assessment &&
     onCheckOccupation &&
     !noSubjects &&
-    !businessDegree &&
+    !hideAnzsco &&
     !(assessment.gate1?.result === "manual_review" && onRunManualOccupation) ? (
       <AnzscoCheck
         onCheck={onCheckOccupation}
+        cards={orderedCards}
         onEngineeringManager={onEngineeringManager}
         onContinue={onContinueOccupation}
         continueBusy={loading}
@@ -1340,6 +1503,30 @@ export function Step3Assessment({
   const missingTier2 = selected?.missingSubjects.tier2 ?? [];
   const unclassified = selected?.unmatched ?? [];
   const catalog = selected?.subjectCatalog ?? [];
+  const routing = assessment?.workflowRouting;
+  const selectedTrackOpen =
+    selected != null &&
+    (!selected.track ||
+      (assessment?.gate1?.tracks ?? []).some((t) => t.open && t.track === selected.track));
+  // Under the confidence floor an open-track occupation can still be chosen.
+  // A closed track or a specialisation hold stays blocked.
+  const belowFloorManual =
+    routing?.code === "below_min_confidence" &&
+    routing.allowRisk === false &&
+    selectedTrackOpen;
+  const riskBlocked = routing?.allowRisk === false && !belowFloorManual;
+  const continueDisabled = noSubjects || riskBlocked || !selected;
+  const continueLabel = noSubjects
+    ? "Select & continue to risk"
+    : riskBlocked
+      ? "Risk blocked — needs intervention"
+      : belowFloorManual
+        ? "Continue to risk — manual review"
+        : routing?.code === "below_min_confidence" && routing.allowRisk
+          ? "Continue to risk →"
+          : confirmedCode === selected?.anzscoCode
+            ? "Continue to risk →"
+            : "Select & continue to risk";
 
   const catalogByName = useMemo(() => {
     const map = new Map<string, RubricSubjectCatalogEntry>();
@@ -1362,16 +1549,41 @@ export function Step3Assessment({
       )
     : "";
 
-  const selectedConfidence = confidenceBadge(
-    selected?.confidence ?? assessment?.confidence ?? null,
-  );
-  const selectedScore = selected
+  const selectedScoreRaw = selected
     ? resolveConfidenceScore(selected)
     : typeof assessment?.confidenceScore === "number"
       ? assessment.confidenceScore
       : null;
-  const selectedDetermination = determinationLabel(
-    selected?.determination ?? assessment?.determination,
+  // ET final card score is written onto candidate.confidenceScore / maybeSuitable.adjustedConfidence.
+  const etCardScore =
+    family?.maybeSuitable &&
+    selected &&
+    String(family.maybeSuitable.anzscoCode).replace(/\s+/g, "") ===
+      String(selected.anzscoCode).replace(/\s+/g, "")
+      ? family.maybeSuitable.adjustedConfidence
+      : null;
+  const selectedScore =
+    typeof etCardScore === "number" && Number.isFinite(etCardScore)
+      ? etCardScore
+      : resolveDisplayOwnMatchPct(selectedScoreRaw, {
+          candidateConfidence: selected?.confidenceScore,
+          riskOverallPct: null,
+        });
+  // Labels from FINAL displayed score — never fall back to another occupation's band.
+  const selectedConfidence = confidenceBadgeFromScore(selectedScore);
+  const selectedDetermination = determinationLabelFromScore(selectedScore);
+  const selectedDeterminationNote = determinationDowngradeNote(selected);
+  const etCandidateForNote =
+    family?.maybeSuitable != null
+      ? candidates.find((c) => c.anzscoCode === family.maybeSuitable!.anzscoCode)
+      : null;
+  const etNote = etDualScoreNote(
+    family?.maybeSuitable,
+    familyPrimaryTitle(family, candidates) ?? primaryCandidate?.title,
+    {
+      forAnzscoCode: selected?.anzscoCode,
+      candidateConfidence: etCandidateForNote?.confidenceScore ?? selected?.confidenceScore,
+    },
   );
 
   const selectedWorkAnalysis = selected?.workExperienceAnalysis ?? null;
@@ -1448,18 +1660,26 @@ export function Step3Assessment({
       {assessment && !loading ? (
         <div className="space-y-4">
           {businessDegree ? <BusinessDegreeBanner flag={businessDegree} /> : null}
+          {durationUnknown ? <DurationUnknownBanner flag={durationUnknown} /> : null}
+          {fieldNotListed ? <FieldNotListedBanner flag={fieldNotListed} /> : null}
           {notUsedQualifications.map((q) => (
             <NotUsedForAssessmentNote
               key={`${q.level}-${q.title ?? ""}`}
               title={q.title || "This qualification"}
               reason={
                 q.businessDegree
-                  ? `Business degree (matched "${q.businessDegree.keyword}"); the engineering qualification is assessed and only its subjects are matched.`
+                  ? `Non-engineering degree (${q.businessDegree.reasonCategory ?? nonEngineeringCategory(q.businessDegree.keyword) ?? "Business"}, matched "${q.businessDegree.keyword}"); the engineering qualification is assessed and only its subjects are matched.`
                   : "Not an engineering qualification; the engineering qualification is assessed and only its subjects are matched."
               }
             />
           ))}
-          {assessment.workflowRouting && assessment.workflowRouting.kind !== "ok" ? (
+          {assessment.workflowRouting?.code === "below_min_confidence" ? (
+            <BelowFloorReview
+              routing={assessment.workflowRouting}
+              unclassifiedCount={selected?.unmatched.length ?? 0}
+              canContinue={belowFloorManual}
+            />
+          ) : assessment.workflowRouting && assessment.workflowRouting.kind !== "ok" ? (
             <div
               role="status"
               className={`rounded-2xl px-4 py-3 text-sm leading-snug ${
@@ -1543,14 +1763,6 @@ export function Step3Assessment({
                 {unusedSubjects.length ? ` used · ${unusedSubjects.length} not used` : " subjects"}
               </p>
             </div>
-            {assessment.extraction?.partial ? (
-              <p
-                role="status"
-                className="mb-3 w-fit rounded-xl bg-[#fff7ed] px-3 py-1.5 text-xs text-[#b45309] ring-1 ring-[#fdba74]/60"
-              >
-                Some pages couldn&apos;t be read. Retry the read in Transcript data.
-              </p>
-            ) : null}
             {usedSubjects.length ? (
               <ul className="grid max-h-64 gap-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2 [scrollbar-gutter:stable]">
                 {usedSubjects.map((s, i) => (
@@ -1633,7 +1845,10 @@ export function Step3Assessment({
             <LateralEntryLine view={assessment.lateralEntry} />
           ) : null}
 
-          {assessment.gate1?.result === "manual_review" && onRunManualOccupation && !noSubjects ? (
+          {assessment.gate1?.result === "manual_review" &&
+          onRunManualOccupation &&
+          !noSubjects &&
+          !hideAnzsco ? (
             <ManualOccupationPicker
               key={assessment.assessorSelected?.occupationId ?? "none"}
               current={assessment.assessorSelected}
@@ -1668,8 +1883,8 @@ export function Step3Assessment({
             />
           ) : null}
 
-          {/* 1. Suggested ANZSCOs — primary (large) + alternatives (small) + ET Maybe Suitable */}
-          {!gateBlocked && primaryCandidate ? (
+          {/* 1. Suggested ANZSCOs — ordered by displayed card score (Issue 6) */}
+          {!gateBlocked && featuredCard ? (
           <section aria-label="Suggested ANZSCO occupations" className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
@@ -1679,198 +1894,228 @@ export function Step3Assessment({
             </div>
             <div
               className={`grid w-full gap-3 ${
-                secondaryCount >= 2
-                  ? `md:grid-cols-2 lg:grid-cols-[1.3fr_1fr_1fr] ${
-                      primarySpansRows ? "lg:grid-rows-[auto_1fr]" : ""
-                    }`
-                  : secondaryCount === 1
-                    ? "lg:grid-cols-[1.3fr_2fr]"
-                    : ""
+                secondaryCount >= 1
+                  ? "grid-cols-1 md:grid-cols-[minmax(220px,1.4fr)_minmax(220px,1fr)] xl:grid-cols-[minmax(240px,1.4fr)_repeat(2,minmax(220px,1fr))]"
+                  : ""
               }`}
             >
             {(() => {
-              const c = primaryCandidate;
-              const active = selected?.anzscoCode === c.anzscoCode;
-              const conf = confidenceBadge(c.confidence ?? assessment.confidence);
-              const primaryScore =
-                family?.primaryConfidence ?? resolveConfidenceScore(c);
-              return (
-                <button
-                  type="button"
-                  onClick={() => setViewingCode(c.anzscoCode)}
-                  className={`w-full min-w-0 rounded-2xl border p-4 text-left transition ${
-                    secondaryCount >= 2 ? "md:col-span-2 lg:col-span-1" : ""
-                  } ${primarySpansRows ? "lg:row-span-2" : ""} ${
-                    active
-                      ? "border-brand bg-surface shadow-[0_0_0_1px_var(--brand)]"
-                      : "border-line bg-card hover:border-line-strong"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                            suggestionBadge(c)?.className ??
-                            (c.recommended
-                              ? "bg-success-soft text-success"
-                              : "bg-surface-tint text-ink-muted")
-                          }`}
-                        >
-                          {suggestionBadge(c)?.label ??
-                            (c.recommended ? "Recommended" : "Best coverage · not recommended")}
-                        </span>
-                        {assessment.assessorSelected ? (
-                          <span className="rounded-full bg-surface-tint px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                            {assessment.assessorSelected.source === "user"
-                              ? "User-selected"
-                              : "Assessor-selected occupation"}
-                          </span>
-                        ) : null}
-                        {conf ? (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${conf.className}`}
-                          >
-                            {conf.label}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-2 break-words text-base font-semibold leading-snug text-ink">
-                        {c.title}
-                        <span className="font-mono tabular-nums"> · {c.anzscoCode}</span>
-                      </p>
-                      {c.track ? (
-                        <p className="mt-0.5 text-[11px] text-ink-faint">{TRACK_SHORT[c.track]}</p>
-                      ) : null}
-                    </div>
+              const card = featuredCard;
+              const c = card.candidate;
+              const active = selected?.anzscoCode === card.anzscoCode;
+              const conf = confidenceBadgeFromScore(card.displayedScore);
+              // Issue 6: priority 1 / Recommended = score-ordered top card.
+              const recommendedLabel =
+                (c && suggestionBadge(c)?.label) ?? "Recommended";
+              const recommendedClass =
+                (c && suggestionBadge(c)?.className) ??
+                "bg-success-soft text-success";
+              const etDual =
+                card.kind === "et" && card.maybeSuitable
+                  ? etDualScoreNote(
+                      card.maybeSuitable,
+                      familyPrimaryTitle(family, candidates) ??
+                        family?.occupations?.find((o) => o.isPrimary)?.title,
+                      { candidateConfidence: c?.confidenceScore },
+                    )
+                  : null;
+              const tierLine =
+                card.kind === "et" && card.maybeSuitable?.tiers
+                  ? etTierLine(card.maybeSuitable.tiers)
+                  : null;
+              const clickable = Boolean(c);
+              const inner = (
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${recommendedClass}`}
+                    >
+                      {recommendedLabel}
+                    </span>
+                    {card.kind === "et" && card.maybeSuitable ? (
+                      <span className="rounded-full bg-[var(--warning-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--warning-ink)]">
+                        {card.maybeSuitable.label}
+                      </span>
+                    ) : null}
+                    {isAssessorSelectedOccupation(
+                      assessment.assessorSelected,
+                      card.anzscoCode,
+                    ) ? (
+                      <span className="rounded-full bg-surface-tint px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                        {selectedBadgeLabel(assessment.assessorSelected?.source)}
+                      </span>
+                    ) : null}
+                    {conf ? (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${conf.className}`}
+                      >
+                        {conf.label}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-2 flex items-start justify-between gap-3">
+                    <p className="font-mono text-[10px] tabular-nums text-ink-muted">
+                      {card.anzscoCode}
+                    </p>
                     <p className="shrink-0 font-mono text-2xl font-semibold tabular-nums text-brand-deeper">
-                      {formatAdjustedPct(primaryScore)}
+                      {formatAdjustedPct(card.displayedScore)}
                     </p>
                   </div>
-                  <CandidateMetrics
-                    c={c}
-                    className={`mt-3 grid gap-x-5 gap-y-1 text-xs text-ink-muted ${
-                      secondaryCount >= 2 ? "sm:grid-cols-2 lg:grid-cols-1" : "sm:grid-cols-2"
-                    }`}
-                  />
-                </button>
-              );
-            })()}
-
-            {alternativeCandidates.map((c, altIndex) => {
-                  const active = selected?.anzscoCode === c.anzscoCode;
-                  const adj = adjByCode.get(c.anzscoCode);
-                  const shown = adj?.adjustedConfidence ?? resolveConfidenceScore(c);
-                  return (
-                    <button
-                      key={c.anzscoCode}
-                      type="button"
-                      onClick={() => setViewingCode(c.anzscoCode)}
-                      className={`min-w-0 self-start rounded-xl border px-3 py-2.5 text-left transition ${
-                        altIndex === wideAlternativeIndex
-                          ? "md:col-span-2"
-                          : ""
-                      } ${
-                        active
-                          ? "border-brand bg-surface shadow-[0_0_0_1px_var(--brand)]"
-                          : "border-line bg-card hover:border-line-strong"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-mono text-[10px] tabular-nums text-ink-muted">
-                            {c.anzscoCode}
-                          </p>
-                          <p className="mt-0.5 line-clamp-2 break-words text-[13px] font-medium leading-snug text-ink">
-                            {c.title}
-                          </p>
-                          {suggestionBadge(c) ? (
-                            <span
-                              className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-medium ${suggestionBadge(c)!.className}`}
-                            >
-                              {suggestionBadge(c)!.label}
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="shrink-0 font-mono text-[13px] font-semibold tabular-nums text-ink">
-                          {formatAdjustedPct(shown)}
-                        </p>
-                      </div>
-                      {adj?.changed ? (
-                        <p className="mt-1 text-[10px] leading-snug text-ink-muted">
-                          <span className="font-mono tabular-nums">
-                            {formatAdjustedPct(adj.originalConfidence)} →{" "}
-                            {formatAdjustedPct(adj.adjustedConfidence)}
-                          </span>
-                          <span className="text-ink-faint"> · {adj.reason}</span>
-                        </p>
-                      ) : null}
-                      <CandidateMetrics c={c} compact className="mt-1.5 space-y-0.5 text-[10px] text-ink-muted" />
-                    </button>
-                  );
-                })}
-            {family?.maybeSuitable ? (
-              (() => {
-                const et = family.maybeSuitable;
-                const etCandidate = et.inCandidates
-                  ? candidates.find((c) => c.anzscoCode === et.anzscoCode) ?? null
-                  : null;
-                const active = etCandidate && selected?.anzscoCode === etCandidate.anzscoCode;
-                // Wide card (cols 2-3): title + code left, pill + confidence right.
-                const tierLine = et.tiers ? etTierLine(et.tiers) : null;
-                const head = (
-                  <div className="flex w-full items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="font-mono text-[10px] tabular-nums text-ink-muted">
-                        {et.anzscoCode}
-                      </p>
-                      <p className="mt-0.5 line-clamp-2 break-words text-[13px] font-medium leading-snug text-ink">
-                        {et.title}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="rounded-full bg-[var(--warning-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--warning-ink)]">
-                        {et.label}
-                      </span>
-                      <p className="font-mono text-[13px] font-semibold tabular-nums text-ink">
-                        {formatAdjustedPct(et.adjustedConfidence)}
-                      </p>
-                    </div>
-                  </div>
-                );
-                const body = tierLine ? (
-                  <div className="w-full min-w-0">
-                    {head}
+                  <p className="mt-1 text-base font-semibold leading-snug text-ink [overflow-wrap:normal] [word-break:normal]">
+                    {card.title}
+                  </p>
+                  {c ? fieldMismatchLine(c) : null}
+                  {card.track ? (
+                    <p className="mt-0.5 text-[11px] text-ink-faint">
+                      {TRACK_SHORT[card.track]}
+                    </p>
+                  ) : null}
+                  {etDual ? <EtDualScoreLine note={etDual} /> : null}
+                  {tierLine ? (
                     <p
-                      className="mt-1.5 truncate text-xs tabular-nums text-ink-muted"
+                      className="mt-1.5 text-xs tabular-nums text-ink-muted"
                       title={tierLine.detail}
                     >
                       {tierLine.summary}
                     </p>
+                  ) : null}
+                  {c ? (
+                    <CandidateMetrics
+                      c={c}
+                      className={`mt-3 grid gap-x-5 gap-y-1 text-xs text-ink-muted ${
+                        secondaryCount >= 1 ? "sm:grid-cols-2 xl:grid-cols-1" : "sm:grid-cols-2"
+                      }`}
+                    />
+                  ) : null}
+                </>
+              );
+                  const featuredCls = `w-full min-w-[220px] rounded-2xl border p-4 text-left transition ${
+                secondaryCount >= 1 ? "md:col-span-2 xl:col-span-1 xl:row-span-2" : ""
+              } ${
+                active
+                  ? "border-brand bg-surface shadow-[0_0_0_1px_var(--brand)]"
+                  : "border-line bg-card hover:border-line-strong"
+              }`;
+              return clickable ? (
+                <button
+                  type="button"
+                  onClick={() => setViewingCode(card.anzscoCode)}
+                  className={featuredCls}
+                >
+                  {inner}
+                </button>
+              ) : (
+                <div className={featuredCls}>{inner}</div>
+              );
+            })()}
+
+            {secondaryCards.map((card, cardIndex) => {
+              const c = card.candidate;
+              const tieNote = occupationCardTieNote(orderedCards, cardIndex + 1, rankCtx);
+              const active = selected?.anzscoCode === card.anzscoCode;
+              const adj = c ? familyRowFor(family?.occupations, c.anzscoCode, c.title) : undefined;
+              const etDual =
+                card.kind === "et" && card.maybeSuitable
+                  ? etDualScoreNote(
+                      card.maybeSuitable,
+                      familyPrimaryTitle(family, candidates) ??
+                        family?.occupations?.find((o) => o.isPrimary)?.title,
+                      { candidateConfidence: c?.confidenceScore },
+                    )
+                  : null;
+              const tierLine =
+                card.kind === "et" && card.maybeSuitable?.tiers
+                  ? etTierLine(card.maybeSuitable.tiers)
+                  : null;
+              const clickable = Boolean(c);
+              const body = (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-mono text-[10px] tabular-nums text-ink-muted">
+                      {card.anzscoCode}
+                    </p>
+                    <p className="shrink-0 font-mono text-[13px] font-semibold tabular-nums text-ink">
+                      {formatAdjustedPct(card.displayedScore)}
+                    </p>
                   </div>
-                ) : (
-                  head
-                );
-                const cls = `flex min-w-0 items-center rounded-xl border px-3 py-2.5 text-left transition ${
-                  secondaryCount >= 2 ? "md:col-span-2 lg:col-start-2" : ""
-                } ${primarySpansRows ? "self-stretch" : "self-start"} ${
-                  active
-                    ? "border-brand bg-surface shadow-[0_0_0_1px_var(--brand)]"
-                    : "border-line bg-card"
-                }`;
-                return etCandidate ? (
-                  <button
-                    type="button"
-                    onClick={() => setViewingCode(etCandidate.anzscoCode)}
-                    className={`${cls} ${active ? "" : "hover:border-line-strong"}`}
-                  >
-                    {body}
-                  </button>
-                ) : (
-                  <div className={cls}>{body}</div>
-                );
-              })()
-            ) : null}
+                  <p className="mt-0.5 text-[13px] font-medium leading-snug text-ink [overflow-wrap:normal] [word-break:normal]">
+                    {card.title}
+                  </p>
+                  {c ? fieldMismatchLine(c) : null}
+                  {tieNote ? (
+                    <p className="mt-1 text-[10px] leading-snug text-ink-muted">
+                      {tieNote}
+                    </p>
+                  ) : null}
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {card.kind === "et" && card.maybeSuitable ? (
+                      <span className="inline-block rounded-full bg-[var(--warning-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--warning-ink)]">
+                        {card.maybeSuitable.label}
+                      </span>
+                    ) : null}
+                    {c && suggestionBadge(c) ? (
+                      <span
+                        className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-medium ${suggestionBadge(c)!.className}`}
+                      >
+                        {suggestionBadge(c)!.label}
+                      </span>
+                    ) : null}
+                    {isAssessorSelectedOccupation(
+                      assessment.assessorSelected,
+                      card.anzscoCode,
+                    ) ? (
+                      <span className="inline-block rounded-full bg-surface-tint px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                        {selectedBadgeLabel(assessment.assessorSelected?.source)}
+                      </span>
+                    ) : null}
+                  </div>
+                  {etDual ? <EtDualScoreLine note={etDual} /> : null}
+                  {adj?.changed ? (
+                    <p className="mt-1 text-[10px] leading-snug text-ink-muted">
+                      <span className="font-mono tabular-nums">
+                        {formatAdjustedPct(adj.originalConfidence)} →{" "}
+                        {formatAdjustedPct(adj.adjustedConfidence)}
+                      </span>
+                      <span className="text-ink-faint"> · {adj.reason}</span>
+                    </p>
+                  ) : null}
+                  {tierLine ? (
+                    <p
+                      className="mt-1.5 text-xs tabular-nums text-ink-muted"
+                      title={tierLine.detail}
+                    >
+                      {tierLine.summary}
+                    </p>
+                  ) : null}
+                  {c ? (
+                    <CandidateMetrics
+                      c={c}
+                      compact
+                      className="mt-1.5 space-y-0.5 text-[10px] text-ink-muted"
+                    />
+                  ) : null}
+                </>
+              );
+              const cls = `min-w-[220px] self-start rounded-xl border px-3.5 py-3 text-left transition ${
+                active
+                  ? "border-brand bg-surface shadow-[0_0_0_1px_var(--brand)]"
+                  : "border-line bg-card hover:border-line-strong"
+              }`;
+              return clickable ? (
+                <button
+                  key={`${card.anzscoCode}:${card.title}`}
+                  type="button"
+                  onClick={() => setViewingCode(card.anzscoCode)}
+                  className={cls}
+                >
+                  {body}
+                </button>
+              ) : (
+                <div key={`${card.anzscoCode}:${card.title}`} className={cls}>
+                  {body}
+                </div>
+              );
+            })}
             </div>
 
           </section>
@@ -1913,9 +2158,15 @@ export function Step3Assessment({
                         ? selectedConfidence.label
                         : "No confidence score (not recommended)"}
                   </p>
+                  {etNote ? <EtDualScoreLine note={etNote} /> : null}
                   {selectedDetermination ? (
                     <p className="mt-1 text-[11px] capitalize text-ink-faint">
                       Determination: {selectedDetermination}
+                      {selectedDeterminationNote ? (
+                        <span className="mt-0.5 block normal-case text-ink-muted">
+                          {selectedDeterminationNote}
+                        </span>
+                      ) : null}
                     </p>
                   ) : null}
                 </section>
@@ -1938,7 +2189,7 @@ export function Step3Assessment({
                       workConfidenceDelta !== 0 ? (
                         <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
                           ({workConfidenceDelta > 0 ? "+" : ""}
-                          {workConfidenceDelta} pts)
+                          {formatPts(workConfidenceDelta)} pts)
                         </span>
                       ) : null}
                     </p>
@@ -2013,27 +2264,21 @@ export function Step3Assessment({
                   </div>
                   <button
                     type="button"
-                    disabled={noSubjects || assessment.workflowRouting?.allowRisk === false}
+                    disabled={continueDisabled}
                     onClick={() => {
-                      if (noSubjects || assessment.workflowRouting?.allowRisk === false) return;
+                      if (continueDisabled) return;
                       setConfirmedCode(selected.anzscoCode);
                       onConfirmOccupation?.(selected);
                     }}
                     className={`rounded-full px-4 py-2 text-sm font-medium transition ${
-                      noSubjects || assessment.workflowRouting?.allowRisk === false
+                      continueDisabled
                         ? "cursor-not-allowed bg-surface-tint text-ink-muted"
                         : confirmedCode === selected.anzscoCode
                           ? "bg-brand-dark text-white"
                           : "bg-brand text-white shadow-[0_6px_16px_rgba(146,86,169,0.22)] hover:bg-brand-dark"
                     }`}
                   >
-                    {noSubjects
-                      ? "Select & continue to risk"
-                      : assessment.workflowRouting?.allowRisk === false
-                        ? "Risk blocked — needs intervention"
-                        : confirmedCode === selected.anzscoCode
-                          ? "Continue to risk →"
-                          : "Select & continue to risk"}
+                    {continueLabel}
                   </button>
                 </div>
 

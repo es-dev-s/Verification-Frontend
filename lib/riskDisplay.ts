@@ -5,12 +5,14 @@ import type {
   RiskLevel,
   RiskScoringBreakdown,
 } from "./types";
+import { formatScorePct } from "./occupationCardRank";
+import { confidenceBand, determinationFor } from "./scoreLabels";
 
 /** Shared display helpers for the risk (Step 4) and final review (Step 5) screens. */
 
+/** Same as formatScorePct — always one decimal (38.7%, 54.0%). */
 export function formatPct(n: number): string {
-  if (!Number.isFinite(n)) return "—";
-  return `${Math.round(n * 10) / 10}%`;
+  return formatScorePct(n);
 }
 
 export function riskBadge(level: RiskLevel): {
@@ -136,16 +138,37 @@ export function resolveAssessmentSummary(
     ? assessment.candidates?.find((c) => normalizeAnzsco(c.anzscoCode) === code)
     : undefined;
   if (candidate) {
+    const et = assessment.familyAdjustment?.maybeSuitable;
+    const etFinal =
+      et &&
+      normalizeAnzsco(et.anzscoCode) === normalizeAnzsco(candidate.anzscoCode) &&
+      typeof et.adjustedConfidence === "number" &&
+      Number.isFinite(et.adjustedConfidence)
+        ? et.adjustedConfidence
+        : null;
+    const confidenceScore =
+      etFinal ??
+      (typeof candidate.confidenceScore === "number" &&
+      Number.isFinite(candidate.confidenceScore)
+        ? candidate.confidenceScore
+        : null);
+    // Derive labels from final score so Final review never shows a stale band.
+    const fromScore =
+      confidenceScore != null
+        ? {
+            determination: determinationFor(confidenceScore),
+            confidence: confidenceBand(confidenceScore),
+          }
+        : {
+            determination: candidate.determination ?? null,
+            confidence: candidate.confidence ?? null,
+          };
     return {
       anzscoCode: candidate.anzscoCode,
       title: candidate.title,
-      determination: candidate.determination ?? null,
-      confidence: candidate.confidence ?? null,
-      confidenceScore:
-        typeof candidate.confidenceScore === "number" &&
-        Number.isFinite(candidate.confidenceScore)
-          ? candidate.confidenceScore
-          : null,
+      determination: fromScore.determination,
+      confidence: fromScore.confidence,
+      confidenceScore,
       foundationalMatched: candidate.foundationalMatched,
       foundationalExpected: candidate.foundationalExpected,
       foundationalPct: candidate.foundationalPct,
@@ -165,16 +188,27 @@ export function resolveAssessmentSummary(
     };
   }
   if (code && normalizeAnzsco(assessment.anzscoCode) === code) {
+    const confidenceScore =
+      typeof assessment.confidenceScore === "number" &&
+      Number.isFinite(assessment.confidenceScore)
+        ? assessment.confidenceScore
+        : null;
+    const fromScore =
+      confidenceScore != null
+        ? {
+            determination: determinationFor(confidenceScore),
+            confidence: confidenceBand(confidenceScore),
+          }
+        : {
+            determination: assessment.determination ?? null,
+            confidence: assessment.confidence ?? null,
+          };
     return {
       anzscoCode: assessment.anzscoCode,
       title: assessment.title,
-      determination: assessment.determination ?? null,
-      confidence: assessment.confidence ?? null,
-      confidenceScore:
-        typeof assessment.confidenceScore === "number" &&
-        Number.isFinite(assessment.confidenceScore)
-          ? assessment.confidenceScore
-          : null,
+      determination: fromScore.determination,
+      confidence: fromScore.confidence,
+      confidenceScore,
       foundationalMatched: assessment.foundationalMatched,
       foundationalExpected: assessment.foundationalExpected,
       foundationalPct: assessment.foundationalPct,

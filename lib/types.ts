@@ -274,7 +274,7 @@ export type Gate1Qualification = {
   countedYears: number | null;
   /** Duration Gate 1 used (same as countedYears). */
   durationYears: number | null;
-  durationSource: "counted" | "none" | "default";
+  durationSource: "manual" | "counted" | "none" | "default";
   /** How the count was made (or why it could not be). */
   durationMethod: string;
   /** Flag text when the counted duration was converted from credits (absent on older results). */
@@ -308,7 +308,41 @@ export type Gate1Decision = {
   engineering: EngineeringDecision | null;
   /** Set when a business degree sent the case to manual review (absent on older results). */
   businessDegree?: BusinessDegreeFlag | null;
+  /** Programme duration could not be determined (reasonCode DURATION_UNCERTAIN). */
+  durationUncertain?: DurationUncertainFlag | null;
+  /** Assessor sent an unreadable duration to manual review (reasonCode DURATION_UNKNOWN). */
+  durationUnknown?: DurationUnknownFlag | null;
+  /** Field of study is "Others" (reasonCode FIELD_NOT_LISTED). */
+  fieldNotListed?: FieldNotListedFlag | null;
   notes: string[];
+};
+
+/** Gate 1: field of study not on the standard list — manual review, no auto scoring. */
+export type FieldNotListedFlag = {
+  status: "MANUAL_REVIEW";
+  reasonCode: "FIELD_NOT_LISTED";
+  reason: string;
+  reasonMessage: string;
+  fieldOfStudy: string | null;
+};
+
+/** Gate 1: duration could not be counted confidently — manual review, no auto scoring. */
+export type DurationUncertainFlag = {
+  status: "MANUAL_REVIEW";
+  reasonCode: "DURATION_UNCERTAIN" | "DURATION_CONFLICT";
+  reason: string;
+  reasonMessage: string;
+  qualification: string | null;
+  method: string | null;
+};
+
+/** Verify details: assessor sent an unreadable programme duration to manual review. */
+export type DurationUnknownFlag = {
+  status: "MANUAL_REVIEW";
+  reasonCode: "DURATION_UNKNOWN";
+  reason: string;
+  reasonMessage: string;
+  qualification: string | null;
 };
 
 /** Business Bachelor / Master / Doctorate: manual review, not automatic scoring. */
@@ -318,6 +352,14 @@ export type BusinessDegreeFlag = {
   /** The business keyword that matched. */
   keyword: string;
   reason: string;
+  /** Structured routing (absent on older saved results). */
+  status?: "MANUAL_REVIEW";
+  reasonCode?: "NON_ENGINEERING_DEGREE";
+  /** e.g. "Business", "Computer Science", "Physics". */
+  reasonCategory?: string;
+  reasonMessage?: string;
+  /** Exact title or field-of-study text that triggered the keyword. */
+  matchedOn?: string;
 };
 
 /** Legacy Step 1 routing (results saved before Gate 1). */
@@ -468,6 +510,10 @@ export type AnzscoCandidate = {
   subjectCatalog?: RubricSubjectCatalogEntry[];
   /** Step 1 qualification-check notes (e.g. diploma-only, field to confirm). */
   qualificationNotes?: string[];
+  /** Related-field mismatch penalty (percentage points), when applied. */
+  fieldMismatchPenalty?: number;
+  /** e.g. "Field of study is Electrical, not Electronics". */
+  fieldMismatchReason?: string | null;
   /** True when the qualification check capped this occupation at conditional. */
   qualificationCapped?: boolean;
   /** "vocational_units" for unit-code occupations (e.g. 312311). */
@@ -753,6 +799,11 @@ export type MaybeSuitableEntry = {
   label: "Maybe Suitable";
   /** ET's own matching % when it was scored (null when not scored). */
   originalConfidence: number | null;
+  /**
+   * Risk-formula own subject match (precise). Prefer for Step 3 dual line /
+   * Confidence; originalConfidence may be integer / academic-only.
+   */
+  ownSubjectMatchPct?: number | null;
   /** primary − (10 − 0.1 × (primary − 50)). */
   formulaConfidence: number;
   /** Higher of own and formula, capped below the primary. */
@@ -961,9 +1012,11 @@ export type ClientSummary = {
   riskLevel: string | null;
   overallPct: number | null;
   documentCount: number;
-  /** Business degree: the case goes to manual review (absent before the API sent it). */
+  /** Business degree or uncertain duration: the case goes to manual review. */
   manualReview?: boolean;
   businessDegree?: BusinessDegreeFlag | null;
+  durationUncertain?: DurationUncertainFlag | null;
+  durationUnknown?: DurationUnknownFlag | null;
   verification: ClientVerification;
   reviewStatus: CaseReviewStatus | null;
   reviewComment: string | null;
@@ -1004,8 +1057,21 @@ export const AWARD_LEVEL_OPTIONS: Array<{ value: Exclude<AwardLevel, "unknown">;
   { value: "doctorate", label: "Doctorate (AQF 10)" },
 ];
 
-/** Where the study duration came from (Transcript data); "missing" when none. */
-export type DurationCheckStatus = "edited" | "transcript" | "credits" | "default" | "missing";
+/**
+ * Where the study duration came from (Transcript data); "missing" when none;
+ * "conflict" when the header duration and the term headings disagree.
+ */
+export type DurationCheckStatus = "edited" | "transcript" | "credits" | "default" | "missing" | "conflict";
+
+/** Header duration vs term headings disagreement (backend detectProgrammeDuration). */
+export type DurationConflictSummary = {
+  /** "Duration conflict: header says 3 years, transcript shows 8 semesters". */
+  message: string;
+  headerYears: number;
+  blockYears: number;
+  blockUnit: string;
+  blockMax: number;
+};
 
 export type TranscriptFinalProject = {
   title: string;
@@ -1026,6 +1092,8 @@ export type QualificationTranscriptSummary = {
   degreeLevel: DegreeLevel;
   title: string | null;
   fieldOfStudy: string | null;
+  /** Shared list id when confirmed / migrated; null when unset. */
+  fieldOfStudyId?: string | null;
   /** Same rule as the assessment line "title names engineering". */
   titleNamesEngineering?: boolean;
   award: AwardLevel;
@@ -1047,6 +1115,7 @@ export type QualificationTranscriptSummary = {
     creditTotal: number | null;
     finalProject: TranscriptFinalProject | null;
     engineeringShare: number | null;
+    conflict?: DurationConflictSummary | null;
   };
   overrides: TranscriptOverrides;
   effective: {
@@ -1075,11 +1144,36 @@ export type TranscriptDataSummary = {
   /** True when every qualification has a study duration. */
   durationOk: boolean;
   message: string | null;
-  /** One line when some transcript pages could not be read (Retry re-reads). */
+  /** @deprecated Not displayed: the UI derives the warning from readMeta.pagesFailed only. */
   readWarning?: string | null;
+  /** How the last transcript read ran (diagnostic only). */
+  readMeta?: TranscriptReadMeta | null;
   qualifications: QualificationTranscriptSummary[];
   /** Lateral-entry check for the bachelor (null when there is no bachelor). */
   lateralEntry?: LateralEntryView | null;
+};
+
+export type TranscriptReadMeta = {
+  parserVersion: string;
+  /** Short git SHA, or "built <time>" when no SHA is available. */
+  gitCommit: string;
+  educationSource: "llm" | "llm-retry" | "heuristic" | null;
+  educationRejectReason: string | null;
+  durationSource: string | null;
+  durationYears?: number | null;
+  durationByLevel?: Array<{ degreeLevel: string; years: number | null; source: string | null; conflict: string | null }>;
+  durationRaw: Array<{ documentId: string; header: string | null; headings: string[] }>;
+  durationConflicts: Array<{
+    documentId: string;
+    kind: string;
+    headerYears: number;
+    blockYears: number;
+    headerLabel: string;
+    blockLabel: string;
+    message?: string;
+  }>;
+  pagesFailed: number[];
+  cacheHit: boolean;
 };
 
 /** Lateral-entry check (runs before the ANZSCO gate). */
@@ -1110,6 +1204,8 @@ export type LateralEntryView = {
 /** Field names on FieldSource for the award details (Upload & details). */
 export const AWARD_LEVEL_FIELD = "awardLevel";
 export const FIELD_OF_STUDY_FIELD = "fieldOfStudy";
+/** Shared list id alongside the plain-text fieldOfStudy label. */
+export const FIELD_OF_STUDY_ID_FIELD = "fieldOfStudyId";
 
 export function awardOptionLabel(level: AwardLevel | null | undefined): string {
   if (!level || level === "unknown") return "Not identified";

@@ -88,7 +88,16 @@ function ClientCard({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {client.manualReview ? (
-              <ManualReviewBadge title={client.businessDegree?.reason} />
+              <ManualReviewBadge
+                title={
+                  client.businessDegree?.reasonMessage ??
+                  client.businessDegree?.reason ??
+                  client.durationUnknown?.reasonMessage ??
+                  client.durationUnknown?.reason ??
+                  client.durationUncertain?.reasonMessage ??
+                  client.durationUncertain?.reason
+                }
+              />
             ) : null}
             {risk ? (
               <span

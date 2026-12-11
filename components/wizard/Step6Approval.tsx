@@ -7,8 +7,9 @@ import {
   type BusinessDegreeFlag,
   type CaseReview,
   type CaseReviewStatus,
+  type DurationUnknownFlag,
 } from "@/lib/types";
-import { BusinessDegreeBanner } from "./BusinessDegree";
+import { BusinessDegreeBanner, DurationUnknownBanner } from "./BusinessDegree";
 
 const LABEL =
   "text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted";
@@ -52,6 +53,7 @@ export function Step6Approval({
 }) {
   const [saved, setSaved] = useState<CaseReview | null>(null);
   const [businessDegree, setBusinessDegree] = useState<BusinessDegreeFlag | null>(null);
+  const [durationUnknown, setDurationUnknown] = useState<DurationUnknownFlag | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [choice, setChoice] = useState<CaseReviewStatus | null>(null);
@@ -68,6 +70,7 @@ export function Step6Approval({
         if (!alive) return;
         setSaved(res.review);
         setBusinessDegree(res.businessDegree ?? null);
+        setDurationUnknown(res.durationUnknown ?? null);
         setChoice(res.review?.status ?? null);
         setComment(res.review?.comment ?? "");
         setLoadError(null);
@@ -131,6 +134,7 @@ export function Step6Approval({
       ) : (
         <div className="space-y-4">
           {businessDegree ? <BusinessDegreeBanner flag={businessDegree} compact /> : null}
+          {durationUnknown ? <DurationUnknownBanner flag={durationUnknown} compact /> : null}
           {/* Current saved status */}
           <section className={CARD}>
             <p className={`${LABEL} mb-3`}>Current status</p>

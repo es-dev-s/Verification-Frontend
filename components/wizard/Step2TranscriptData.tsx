@@ -1,20 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DEGREE_LEVEL_LABELS,
+  type DegreeLevel,
   type QualificationTranscriptSummary,
   type TranscriptDataSummary,
   type TranscriptOverrides,
 } from "@/lib/types";
+import { pagesFailedWarning } from "@/lib/readMeta";
 import { BTN_PRIMARY, BTN_SECONDARY, CARD, FOCUS_RING, Spinner } from "./UploadTile";
 import {
   CreditConversionPill,
   DataTile,
-  formatPeriodRange,
+  DurationSummary,
   formatCredits,
   formatShare,
   formatYears,
+  qualificationDisplayTitle,
 } from "./transcriptUi";
 
 type OverridePatch = Partial<TranscriptOverrides>;
@@ -29,6 +32,7 @@ export function Step2TranscriptData({
   data,
   loading,
   error,
+  draftTitles,
   onReRead,
   onSaveOverrides,
   onBack,
@@ -37,6 +41,8 @@ export function Step2TranscriptData({
   data: TranscriptDataSummary | null;
   loading: boolean;
   error: string | null;
+  /** Degree titles from Upload & details when the transcript summary has none. */
+  draftTitles?: Partial<Record<DegreeLevel, string | null>>;
   onReRead: () => void;
   onSaveOverrides: (degreeLevel: QualificationTranscriptSummary["degreeLevel"], patch: OverridePatch) => Promise<void>;
   onBack: () => void;
@@ -81,12 +87,18 @@ export function Step2TranscriptData({
         </section>
       ) : data ? (
         <>
-          <StatusLine data={data} onRetry={onReRead} />
+          <StatusLine data={data} />
+          {pagesFailedWarning(data.readMeta) ? (
+            <p role="status" className="mb-4 rounded-lg bg-[#fff7ed] px-3 py-2 text-sm text-[#b45309] ring-1 ring-[#fdba74]/60">
+              {pagesFailedWarning(data.readMeta)} Re-read transcripts to try them again.
+            </p>
+          ) : null}
           {data.qualifications.length ? (
             data.qualifications.map((q) => (
               <QualificationCard
                 key={q.degreeLevel}
                 q={q}
+                draftTitle={draftTitles?.[q.degreeLevel]}
                 onSave={(patch) => onSaveOverrides(q.degreeLevel, patch)}
               />
             ))
@@ -100,7 +112,7 @@ export function Step2TranscriptData({
         </>
       ) : null}
 
-      <div className="flex items-center justify-between gap-3 border-t border-line pt-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
         <button
           type="button"
           onClick={onBack}
@@ -112,7 +124,7 @@ export function Step2TranscriptData({
           type="button"
           onClick={onNext}
           disabled={loading}
-          className="rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-white shadow-[0_6px_16px_rgba(146,86,169,0.25)] disabled:opacity-60 hover:bg-brand-dark"
+          className={`${BTN_PRIMARY} px-5 py-2.5 disabled:cursor-not-allowed disabled:bg-ink-faint disabled:opacity-100 disabled:shadow-none disabled:hover:bg-ink-faint`}
         >
           Continue to verify details
         </button>
@@ -121,7 +133,7 @@ export function Step2TranscriptData({
   );
 }
 
-function StatusLine({ data, onRetry }: { data: TranscriptDataSummary; onRetry: () => void }) {
+function StatusLine({ data }: { data: TranscriptDataSummary }) {
   const parts = [
     `${data.transcriptCount} transcript${data.transcriptCount === 1 ? "" : "s"}`,
     `${data.subjectCount} subject${data.subjectCount === 1 ? "" : "s"} read`,
@@ -134,35 +146,27 @@ function StatusLine({ data, onRetry }: { data: TranscriptDataSummary; onRetry: (
           {data.message}
         </p>
       ) : null}
-      {data.readWarning ? (
-        <p
-          role="status"
-          className="mt-2 flex w-fit items-center gap-3 rounded-xl bg-[#fff7ed] px-3 py-1.5 text-sm text-[#b45309] ring-1 ring-[#fdba74]/60"
-        >
-          {data.readWarning}
-          <button
-            type="button"
-            onClick={onRetry}
-            className={`rounded-full font-medium underline underline-offset-2 hover:text-[#92400e] ${FOCUS_RING}`}
-          >
-            Retry
-          </button>
-        </p>
-      ) : null}
     </div>
   );
 }
 
 function QualificationCard({
   q,
+  draftTitle,
   onSave,
 }: {
   q: QualificationTranscriptSummary;
+  draftTitle?: string | null;
   onSave: (patch: OverridePatch) => Promise<void>;
 }) {
-  const [editing, setEditing] = useState(false);
+  const uncertain = !q.durationCheck.ok;
+  const [editing, setEditing] = useState(uncertain);
   const edited = Object.values(q.overrides).some((v) => v != null);
   const project = q.effective.finalProject;
+
+  useEffect(() => {
+    if (uncertain) setEditing(true);
+  }, [uncertain]);
 
   return (
     <section className={CARD}>
@@ -172,7 +176,7 @@ function QualificationCard({
             {DEGREE_LEVEL_LABELS[q.degreeLevel] ?? q.degreeLevel}
           </p>
           <h3 className="mt-0.5 text-base font-semibold text-ink">
-            {q.title?.trim() || "Untitled qualification"}
+            {qualificationDisplayTitle(q, draftTitle)}
           </h3>
           <p className="mt-0.5 text-xs text-ink-muted">
             {q.subjectCount} subject{q.subjectCount === 1 ? "" : "s"} on the transcript
@@ -192,7 +196,8 @@ function QualificationCard({
       {editing ? (
         <OverrideForm
           q={q}
-          onCancel={() => setEditing(false)}
+          autoFocusDuration={uncertain}
+          onCancel={uncertain ? undefined : () => setEditing(false)}
           onSave={async (patch) => {
             await onSave(patch);
             setEditing(false);
@@ -202,20 +207,9 @@ function QualificationCard({
         <div className="grid gap-3 sm:grid-cols-2">
           <DataTile
             label="Study duration"
-            value={
-              q.effective.countedYears == null ? (
-                "Not available"
-              ) : (
-                <>
-                  {formatYears(q.effective.countedYears)}
-                  {q.basis === "default" ? " (default)" : null}
-                  {formatPeriodRange(q) ? (
-                    <span className="font-normal text-ink-muted"> · {formatPeriodRange(q)}</span>
-                  ) : null}
-                </>
-              )
-            }
-            tag={q.overrides.countedYears != null ? "Edited" : null}
+            value={<DurationSummary q={q} />}
+            tag={q.overrides.countedYears != null ? "Edited" : uncertain ? "Manual review" : null}
+            highlight={uncertain}
           />
           <DataTile
             label="Total credits"
@@ -261,10 +255,12 @@ function OverrideForm({
   q,
   onCancel,
   onSave,
+  autoFocusDuration = false,
 }: {
   q: QualificationTranscriptSummary;
-  onCancel: () => void;
+  onCancel?: () => void;
   onSave: (patch: OverridePatch) => Promise<void>;
+  autoFocusDuration?: boolean;
 }) {
   // A default duration is not an entry: start empty so saving keeps it a default.
   const [years, setYears] = useState(q.basis === "default" ? "" : toText(q.effective.countedYears));
@@ -275,6 +271,15 @@ function OverrideForm({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const durationRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!autoFocusDuration) return;
+    const node = durationRef.current;
+    if (!node) return;
+    node.focus();
+    node.select();
+  }, [autoFocusDuration]);
 
   /** Empty or equal to the transcript value → null (use the transcript value). */
   function numberOverride(text: string, auto: number | null, min: number, max: number, label: string, scale = 1) {
@@ -317,6 +322,9 @@ function OverrideForm({
   const fromTranscript = (text: string) => (
     <span className="mt-1 block text-xs text-ink-muted">From transcript: {text}</span>
   );
+  const durationInputClass = autoFocusDuration
+    ? `${INPUT} border-[#fdba74] bg-[#fffaf3] ring-2 ring-[#fdba74]/50 focus:border-[#f59e0b] focus:ring-[#f59e0b]/40`
+    : INPUT;
 
   return (
     <form
@@ -325,10 +333,26 @@ function OverrideForm({
         void submit();
       }}
     >
+      {autoFocusDuration ? (
+        <div className="mb-4 rounded-xl border border-[#fdba74] bg-[#fffaf3] px-4 py-3">
+          <p className="text-sm font-semibold text-[#b45309]">
+            Duration couldn&apos;t be determined – manual review
+          </p>
+          <p className="mt-1 text-xs text-ink-muted">Enter the programme length to continue.</p>
+        </div>
+      ) : null}
+      
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block">
           <span className="mb-1.5 block text-sm font-medium text-ink">Study duration (years)</span>
-          <input className={INPUT} inputMode="decimal" value={years} onChange={(e) => setYears(e.target.value)} />
+          <input
+            ref={durationRef}
+            className={durationInputClass}
+            inputMode="decimal"
+            value={years}
+            onChange={(e) => setYears(e.target.value)}
+            aria-invalid={autoFocusDuration || undefined}
+          />
           {fromTranscript(formatYears(q.transcript.countedYears))}
         </label>
         <label className="block">
@@ -366,9 +390,11 @@ function OverrideForm({
         >
           Use transcript values
         </button>
-        <button type="button" className={BTN_SECONDARY} disabled={busy} onClick={onCancel}>
-          Cancel
-        </button>
+        {onCancel ? (
+          <button type="button" className={BTN_SECONDARY} disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+        ) : null}
         <button type="submit" className={BTN_PRIMARY} disabled={busy}>
           {busy ? "Saving…" : "Save"}
         </button>

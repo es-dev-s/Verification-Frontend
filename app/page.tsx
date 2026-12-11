@@ -32,8 +32,20 @@ import {
   startSlotUpload,
   type SlotUploads,
 } from "@/lib/uploadBatch";
-import { hasFieldConflict } from "@/lib/fieldConflict";
-import { businessDegreeTags, type BusinessTagKind } from "@/lib/businessDegree";
+import {
+  hasFieldConflict,
+  isMissingDegreeTitle,
+  MISSING_DEGREE_TITLE_HINT,
+  MISSING_QUALIFICATION_DETAILS_HINT,
+  qualificationDetailsOk,
+} from "@/lib/fieldConflict";
+import {
+  hideAnzscoForDurationUnknown,
+  nonEngineeringTags,
+  type NonEngineeringTag,
+} from "@/lib/businessDegree";
+import { educationParseSource } from "@/lib/readMeta";
+import { fieldSourcesFromEducationRead } from "@/lib/educationReadFields";
 import { BusinessDegreeTag } from "@/components/wizard/BusinessDegree";
 import {
   AWARD_LEVEL_FIELD,
@@ -41,6 +53,7 @@ import {
   DEGREE_LEVEL_LABELS,
   DEGREE_LEVEL_ORDER,
   FIELD_OF_STUDY_FIELD,
+  FIELD_OF_STUDY_ID_FIELD,
   awardOptionLabel,
   UNCERTAIN_THRESHOLD,
   emptyExperience,
@@ -63,7 +76,10 @@ import {
   type AwardLevel,
 } from "@/lib/types";
 import { CaseWizardLayout } from "@/components/wizard/CaseWizardLayout";
+import { DURATION_UNCERTAIN_CONTINUE_HINT } from "@/lib/fieldConflict";
 import { CareerEpisodesSection } from "@/components/wizard/CareerEpisodesSection";
+import { FieldOfStudySelect } from "@/components/wizard/FieldOfStudySelect";
+import { studyFieldById } from "@/lib/fieldOfStudy";
 import {
   BTN_GHOST_DANGER,
   BTN_PRIMARY,
@@ -88,57 +104,16 @@ import {
   isEngineeringRelatedChecked,
   type WizardStepId,
 } from "@/lib/wizard";
+import {
+  buildDraftBody,
+  hydrateCase,
+  planHomeBoot,
+  startHomeBoot,
+  type HomeBootResult,
+} from "@/lib/caseHydrate";
 
 const ACCEPT = ".pdf,.png,.jpg,.jpeg,.docx,application/pdf,image/png,image/jpeg,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MAX_BYTES = 10 * 1024 * 1024;
-
-/** Body for PUT /cases/:id/draft from the current form state. */
-function buildDraftBody(
-  selectedLevels: DegreeLevel[],
-  qualifications: Partial<Record<DegreeLevel, Bachelors>>,
-  experience: ExperienceRow[],
-  fieldSources: FieldSource[],
-  engineeringTitledDegree: boolean | null,
-) {
-  const levels = sortDegreeLevels(selectedLevels);
-  const quals = levels.map((level) => {
-    const q = qualifications[level] ?? emptyQualification();
-    return {
-      degreeLevel: level,
-      degreeTitle: q.degreeTitle || null,
-      institution: q.institution || null,
-      country: q.country || null,
-    };
-  });
-  const bachelor = quals.find((q) => q.degreeLevel === "bachelor");
-  return {
-    qualifications: quals,
-    bachelors: bachelor
-      ? {
-          degreeTitle: bachelor.degreeTitle,
-          institution: bachelor.institution,
-          country: bachelor.country,
-        }
-      : undefined,
-    experienceRows: experience.map((r) => ({
-      ...r,
-      employer: r.employer || null,
-      title: r.title || null,
-      start: r.start || null,
-      end: r.end || null,
-      domainSuggested: r.domainSuggested ?? null,
-      domainFinal: r.domainFinal ?? null,
-    })),
-    engineeringTitledDegree,
-    fieldFinalEntries: fieldSources
-      .filter((f) => f.degreeLevel)
-      .map((f) => ({
-        field: f.field,
-        degreeLevel: f.degreeLevel as DegreeLevel,
-        finalValue: f.finalValue,
-      })),
-  };
-}
 
 /** Set (or add) a FieldSource final value for one level. */
 function withFieldFinal(
@@ -172,6 +147,7 @@ export default function Home() {
   const [caseId, setCaseId] = useState<string | null>(null);
   const [payload, setPayload] = useState<CasePayload | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [bootErrorKind, setBootErrorKind] = useState<"missing" | "api">("api");
   const [wizardStep, setWizardStep] = useState<WizardStepId>(1);
   const [assessment, setAssessment] = useState<AssessmentResult | null>(null);
   const [assessLoading, setAssessLoading] = useState(false);
@@ -181,6 +157,14 @@ export default function Home() {
   const [riskError, setRiskError] = useState<string | null>(null);
   const [competenceBusy, setCompetenceBusy] = useState(false);
   const [transcriptData, setTranscriptData] = useState<TranscriptDataSummary | null>(null);
+  useEffect(() => {
+    if (process.env.NODE_ENV === "production" || !transcriptData) return;
+    for (const q of transcriptData.qualifications) {
+      console.debug(
+        `[duration-trace] step=step2-state level=${q.degreeLevel} detected=${q.transcript.countedYears ?? "none"} shown=${q.effective.countedYears ?? "none"} basis=${q.basis} status=${q.durationCheck.status} source=${JSON.stringify(q.transcript.method)}`,
+      );
+    }
+  }, [transcriptData]);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
   const [selectedAnzsco, setSelectedAnzsco] = useState<{
@@ -206,7 +190,7 @@ export default function Home() {
   const [eduErrors, setEduErrors] = useState<Partial<Record<DegreeLevel, string>>>({});
   const [expError, setExpError] = useState<string | null>(null);
   const [eduParseSources, setEduParseSources] = useState<
-    Partial<Record<DegreeLevel, "groq" | "heuristic">>
+    Partial<Record<DegreeLevel, "groq" | "heuristic" | null>>
   >({});
   const [eduLevelNotes, setEduLevelNotes] = useState<
     Partial<Record<DegreeLevel, string[]>>
@@ -225,119 +209,80 @@ export default function Home() {
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
   const refreshSeq = useRef(0);
+  const bootRef = useRef<Promise<HomeBootResult> | null>(null);
+  const skipStepSave = useRef(true);
   dirtyRef.current = dirty;
 
   const documents = payload?.documents ?? [];
 
-  const applyCase = useCallback((row: CasePayload) => {
+  const applyCase = useCallback((row: CasePayload, opts?: { hasRisk?: boolean; restoreStep?: boolean }) => {
     setPayload(row);
-    setSelectedLevels(sortDegreeLevels(row.selectedDegreeLevels ?? []));
-    const nextQuals: Partial<Record<DegreeLevel, Bachelors>> = {};
-    for (const q of row.qualifications ?? []) {
-      nextQuals[q.degreeLevel] = {
-        degreeTitle: q.degreeTitle ?? "",
-        institution: q.institution ?? "",
-        country: q.country ?? "",
-      };
-    }
-    // Legacy bachelor-only payload
-    if (!Object.keys(nextQuals).length && row.bachelors) {
-      nextQuals.bachelor = {
-        degreeTitle: row.bachelors.degreeTitle ?? "",
-        institution: row.bachelors.institution ?? "",
-        country: row.bachelors.country ?? "",
-      };
-    }
-    setQualifications(nextQuals);
-    setEngineeringTitledDegreeState(row.engineeringTitledDegree ?? null);
-    if (row.experienceRows?.length) {
-      setExperience(
-        row.experienceRows.map((r) => ({
-          id: r.id,
-          employer: r.employer ?? "",
-          title: r.title ?? "",
-          start: r.start ?? "",
-          end: r.end ?? "",
-          domainSuggested: r.domainSuggested,
-          domainFinal:
-            r.domainFinal ?? r.domainSuggested ?? null,
-        })),
-      );
-    } else {
-      setExperience([emptyExperience()]);
-    }
-    setFieldSources(row.fieldSources ?? []);
+    const hydrated = hydrateCase(row, { hasRisk: opts?.hasRisk });
+    setSelectedLevels(hydrated.selectedLevels);
+    setQualifications(hydrated.qualifications);
+    setEngineeringTitledDegreeState(hydrated.engineeringTitledDegree);
+    setExperience(hydrated.experience);
+    setFieldSources(hydrated.fieldSources);
+    if (opts?.restoreStep) setWizardStep(hydrated.wizardStep);
     const stale = (row.readJobs ?? []).some((j) => j.stale && j.status === "DONE");
     setStaleHint(stale);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        // ?case=<id> (from the Clients page) reopens that case at Step 1.
-        const requestedCaseId =
-          typeof window !== "undefined"
-            ? new URLSearchParams(window.location.search).get("case")
-            : null;
-        if (requestedCaseId) {
-          try {
-            const existing = await getCase(requestedCaseId);
-            if (cancelled) return;
-            setStoredCaseId(existing.id);
-            setCaseId(existing.id);
-            setWizardStep(1);
-            applyCase(existing);
-            setAssessment(existing.assessment ?? null);
-            const storedRisk = existing.assessment
-              ? await getRiskAssessment(existing.id).catch(() => null)
-              : null;
-            if (cancelled) return;
-            setRisk(storedRisk);
-            if (storedRisk?.anzscoCode) {
-              setSelectedAnzsco({
-                anzscoCode: storedRisk.anzscoCode,
-                title: storedRisk.title ?? "",
-              });
-            }
-            return;
-          } catch {
-            // Unknown or not-owned case — fall back to a new blank case.
-            if (cancelled) return;
-            window.history.replaceState(null, "", window.location.pathname);
-          }
-        }
-        // Otherwise always start a blank case — do not restore prior documents/reads.
-        const created = await createCase();
-        if (cancelled) return;
-        setStoredCaseId(created.id);
-        setCaseId(created.id);
-        setQualifications({});
-        setExperience([emptyExperience()]);
-        setEngineeringTitledDegreeState(null);
-        setFieldSources([]);
-        setSelectedLevels([]);
-        setWizardStep(1);
-        setEditedLevels({});
-        setUserEditedExp(false);
-        setFromCvOnlyByLevel({});
-        setEduParseSources({});
-        setEduLevelNotes({});
-        setExpParseSource(null);
-        setEduErrors({});
-        setStaleHint(false);
-        const row = await getCase(created.id);
-        applyCase(row);
-      } catch (err) {
-        if (!cancelled) {
-          setBootError(err instanceof Error ? err.message : String(err));
-        }
+    const plan = planHomeBoot(
+      typeof window !== "undefined" ? window.location.search : "",
+    );
+    const boot = startHomeBoot(bootRef, plan, {
+      getCase,
+      createCase,
+      getRisk: (id) => getRiskAssessment(id).catch(() => null),
+      getTranscript: (id) => getTranscriptData(id).catch(() => null),
+    });
+    boot.then((result) => {
+      if (cancelled) return;
+      if (result.kind === "missing") {
+        setBootErrorKind("missing");
+        setBootError(result.message);
+        return;
       }
-    })();
+      if (result.kind === "failed") {
+        setBootErrorKind("api");
+        setBootError(result.message);
+        return;
+      }
+      setStoredCaseId(result.caseId);
+      setCaseId(result.caseId);
+      applyCase(result.payload, {
+        hasRisk: Boolean(result.risk),
+        restoreStep: true,
+      });
+      setAssessment(result.payload.assessment ?? null);
+      setRisk(result.risk);
+      if (result.transcript) setTranscriptData(result.transcript);
+      const chosen = result.risk?.anzscoCode
+        ? { anzscoCode: result.risk.anzscoCode, title: result.risk.title ?? "" }
+        : result.payload.assessment?.anzscoCode
+          ? {
+              anzscoCode: result.payload.assessment.anzscoCode,
+              title: result.payload.assessment.title ?? "",
+            }
+          : null;
+      if (chosen) setSelectedAnzsco(chosen);
+    });
     return () => {
       cancelled = true;
     };
   }, [applyCase]);
+
+  useEffect(() => {
+    if (!caseId) return;
+    if (skipStepSave.current) {
+      skipStepSave.current = false;
+      return;
+    }
+    setDirty(true);
+  }, [wizardStep, caseId]);
 
   const refreshCaseMeta = useCallback(async () => {
     if (!caseId) return;
@@ -434,8 +379,17 @@ export default function Home() {
         experience,
         fieldSources,
         engineeringTitledDegree,
+        { documents, wizardStep },
       ),
-    [selectedLevels, qualifications, experience, fieldSources, engineeringTitledDegree],
+    [
+      selectedLevels,
+      qualifications,
+      experience,
+      fieldSources,
+      engineeringTitledDegree,
+      documents,
+      wizardStep,
+    ],
   );
 
   useEffect(() => {
@@ -553,14 +507,29 @@ export default function Home() {
     () => sortDegreeLevels(selectedLevels),
     [selectedLevels],
   );
-  // Business-degree tag as soon as a title / field is read or typed.
-  const businessTags = businessDegreeTags(
-    visibleLevels.map((level) => ({
-      degreeLevel: level,
-      title: qualifications[level]?.degreeTitle,
-      field: fieldSources.find((f) => f.field === FIELD_OF_STUDY_FIELD && f.degreeLevel === level)?.finalValue,
-    })),
+  // Non-engineering tag (named by its NON_ENGINEERING_DEGREE category) as soon as a title / field is read or typed.
+  const businessTags = nonEngineeringTags(
+    visibleLevels.map((level) => {
+      const fieldRow = fieldSources.find(
+        (f) => f.field === FIELD_OF_STUDY_FIELD && f.degreeLevel === level,
+      );
+      const idRow = fieldSources.find(
+        (f) => f.field === FIELD_OF_STUDY_ID_FIELD && f.degreeLevel === level,
+      );
+      const fieldId = idRow?.finalValue ?? idRow?.extractedValue ?? null;
+      const fieldText =
+        fieldRow?.finalValue ??
+        (fieldId === "business" ? studyFieldById("business")?.label : null) ??
+        fieldRow?.extractedValue ??
+        null;
+      return {
+        degreeLevel: level,
+        title: qualifications[level]?.degreeTitle,
+        field: fieldId === "business" ? fieldText || "Business" : fieldText,
+      };
+    }),
     engineeringTitledDegree,
+    assessment?.gate1?.businessDegree ?? null,
   );
 
   function docsForLevel(level: DegreeLevel) {
@@ -592,6 +561,8 @@ export default function Home() {
     (d) => d.type === "CV" && ["QUEUED", "EXTRACTING"].includes(d.status),
   );
 
+  const [eduCachedNote, setEduCachedNote] = useState<Partial<Record<DegreeLevel, boolean>>>({});
+
   async function onReadEducation(degreeLevel: DegreeLevel) {
     if (!caseId) return;
     if (editedLevels[degreeLevel]) {
@@ -605,6 +576,11 @@ export default function Home() {
       delete next[degreeLevel];
       return next;
     });
+    setEduCachedNote((prev) => {
+      const next = { ...prev };
+      delete next[degreeLevel];
+      return next;
+    });
     setEduReadingLevel(degreeLevel);
     try {
       const started = await startRead(caseId, "education", degreeLevel);
@@ -612,6 +588,7 @@ export default function Home() {
         throw new Error(started.error ?? "Read failed");
       }
       applyEducationResult(degreeLevel, started.result);
+      setEduCachedNote((prev) => ({ ...prev, [degreeLevel]: Boolean(started.cached) }));
       await refreshCaseMeta();
       setEditedLevels((prev) => ({ ...prev, [degreeLevel]: false }));
     } catch (err) {
@@ -648,19 +625,16 @@ export default function Home() {
       ...prev,
       [degreeLevel]: levelMismatchNotes(degreeLevel, r.levelMismatches),
     }));
-    const usedHeuristic =
-      Boolean(r.fallback) ||
-      (Array.isArray(r.flags) && r.flags.includes("heuristics_fallback"));
-    setEduParseSources((prev) => ({
-      ...prev,
-      [degreeLevel]: usedHeuristic ? "heuristic" : "groq",
-    }));
+    const parseSource = educationParseSource(result);
+    setEduParseSources((prev) => ({ ...prev, [degreeLevel]: parseSource }));
     const block = r.qualification ?? r.bachelors;
     if (block) {
+      const rawTitle = block.degreeTitle ?? "";
       setQualifications((prev) => ({
         ...prev,
         [degreeLevel]: {
-          degreeTitle: block.degreeTitle ?? "",
+          // Bare levels ("Bachelor's") count as unread — same as sanitizeDegreeTitle.
+          degreeTitle: isMissingDegreeTitle(rawTitle) ? "" : rawTitle,
           institution: block.institution ?? "",
           country: block.country ?? "",
         },
@@ -673,16 +647,9 @@ export default function Home() {
     if (r.fields) {
       setFieldSources((prev) => {
         const others = prev.filter((f) => f.degreeLevel !== degreeLevel);
-        const next = Object.entries(r.fields!).map(([field, meta]) => ({
-          id: `${degreeLevel}:${field}`,
-          field,
-          degreeLevel,
-          sourceDocumentId: meta.sourceDocumentId,
-          extractedValue: meta.value,
-          // Award level: null = detect from the degree title (follows title edits).
-          finalValue: field === AWARD_LEVEL_FIELD ? null : meta.value,
-          confidence: meta.confidence,
-          alternatives: meta.alternatives ?? [],
+        const next = fieldSourcesFromEducationRead(degreeLevel, r.fields!).map((row) => ({
+          ...row,
+          id: `${degreeLevel}:${row.field}`,
         }));
         return [...others, ...next];
       });
@@ -767,8 +734,30 @@ export default function Home() {
     }
   }
 
+  function selectedQualificationDetailsOk(): boolean {
+    return qualificationDetailsOk(
+      selectedLevels,
+      (level) => qualifications[level as DegreeLevel]?.degreeTitle,
+      (level) => {
+        const id = fieldSources.find(
+          (f) => f.field === FIELD_OF_STUDY_ID_FIELD && f.degreeLevel === level,
+        );
+        const label = fieldSources.find(
+          (f) => f.field === FIELD_OF_STUDY_FIELD && f.degreeLevel === level,
+        );
+        return {
+          id: id?.finalValue ?? id?.extractedValue,
+          label: label?.finalValue ?? label?.extractedValue,
+        };
+      },
+    );
+  }
+
   async function goToTranscriptStep() {
-    // Upload & details has no required-field validation — preserve that.
+    if (selectedLevels.length && !selectedQualificationDetailsOk()) {
+      setSaveMsg(MISSING_QUALIFICATION_DETAILS_HINT);
+      return;
+    }
     try {
       await saveDraftNow();
     } catch {
@@ -810,7 +799,14 @@ export default function Home() {
       setFieldSources(nextSources);
       await saveDraft(
         caseId,
-        buildDraftBody(selectedLevels, qualifications, experience, nextSources, engineeringTitledDegree),
+        buildDraftBody(
+          selectedLevels,
+          qualifications,
+          experience,
+          nextSources,
+          engineeringTitledDegree,
+          { documents, wizardStep },
+        ),
       );
       setDirty(false);
     }
@@ -834,10 +830,23 @@ export default function Home() {
       rescore?: boolean;
       manualOccupation?: string | null;
       continueOccupation?: string | null;
+      durationManualReview?: boolean;
     } = {},
   ) {
     if (!caseId) {
       setSaveMsg("Case not ready");
+      return null;
+    }
+    // Uncertain duration with no assessor entry: stay on Verify details,
+    // unless the assessor explicitly sends the case to manual review.
+    if (assessmentDurationBlocked && !opts.durationManualReview) {
+      setSaveMsg(DURATION_UNCERTAIN_CONTINUE_HINT);
+      setWizardStep(3);
+      return null;
+    }
+    if (!selectedQualificationDetailsOk()) {
+      setSaveMsg(MISSING_QUALIFICATION_DETAILS_HINT);
+      setWizardStep(3);
       return null;
     }
     setWizardStep(4);
@@ -992,18 +1001,39 @@ export default function Home() {
     return (
       <div className="min-h-full px-4 py-10">
         <main className="mx-auto max-w-2xl rounded-2xl border border-line bg-surface p-6">
-          <h1 className="text-lg font-semibold text-ink">Cannot reach API</h1>
+          <h1 className="text-lg font-semibold text-ink">
+            {bootErrorKind === "missing" ? "Case not found" : "Cannot reach API"}
+          </h1>
           <p className="mt-2 text-sm text-ink-muted">{bootError}</p>
-          <p className="mt-2 text-sm text-ink-muted">
-            Start the API on port 3001 (`npm run dev` in api/) and ensure Postgres/Redis are up.
-          </p>
+          {bootErrorKind === "api" ? (
+            <p className="mt-2 text-sm text-ink-muted">
+              Start the API on port 3001 (`npm run dev` in api/) and ensure Postgres/Redis are up.
+            </p>
+          ) : null}
         </main>
       </div>
     );
   }
 
+  const assessmentDurationBlocked =
+    Boolean(transcriptData?.qualifications?.length) &&
+    !transcriptData!.qualifications
+      .filter((q) => selectedLevels.includes(q.degreeLevel))
+      .every((q) => q.durationCheck.ok);
+  const durationSentToReview = hideAnzscoForDurationUnknown(assessment);
+
   return (
-    <CaseWizardLayout currentStep={wizardStep}>
+    <CaseWizardLayout
+      currentStep={wizardStep}
+      disabledSteps={
+        assessmentDurationBlocked && !durationSentToReview ? [4] : undefined
+      }
+      disabledReason={
+        assessmentDurationBlocked && !durationSentToReview
+          ? DURATION_UNCERTAIN_CONTINUE_HINT
+          : null
+      }
+    >
       {wizardStep === 7 ? (
         <Step6Approval caseId={caseId} onBack={() => goToReviewStep(6)} />
       ) : wizardStep === 6 ? (
@@ -1101,13 +1131,18 @@ export default function Home() {
             setSaveMsg(null);
           }}
           onNext={() => void goToAssessmentStep()}
+          onSendToManualReview={() => void goToAssessmentStep({ durationManualReview: true })}
           nextBusy={assessLoading}
+          nonEngineeringFlag={assessment?.gate1?.businessDegree ?? null}
         />
       ) : wizardStep === 2 ? (
         <Step2TranscriptData
           data={transcriptData}
           loading={transcriptLoading}
           error={transcriptError}
+          draftTitles={Object.fromEntries(
+            selectedLevels.map((level) => [level, qualifications[level]?.degreeTitle ?? null]),
+          )}
           onReRead={() => void loadTranscriptData("extract", true)}
           onSaveOverrides={onSaveTranscriptOverrides}
           onBack={() => {
@@ -1233,6 +1268,7 @@ export default function Home() {
                 error={eduErrors[level] ?? null}
                 parseSource={eduParseSources[level] ?? null}
                 levelNotes={eduLevelNotes[level] ?? []}
+                usedSavedReading={Boolean(eduCachedNote[level])}
                 onRead={() => void onReadEducation(level)}
                 onChange={(key, value) => updateQualification(level, key, value)}
                 onFieldFinal={(field, value) => updateFieldFinal(level, field, value)}
@@ -1354,14 +1390,20 @@ export default function Home() {
 
         <CareerEpisodesSection caseId={caseId} experience={experience} />
 
-        <div className="flex items-center justify-end gap-3 border-t border-line pt-5">
+        <div className="flex flex-col items-end gap-1 border-t border-line pt-5">
           <button
             type="button"
             onClick={() => void goToTranscriptStep()}
-            className={`rounded-full bg-brand px-6 py-2.5 text-sm font-medium text-white shadow-[0_6px_16px_rgba(146,86,169,0.25)] hover:bg-brand-dark ${FOCUS_RING}`}
+            disabled={selectedLevels.length > 0 && !selectedQualificationDetailsOk()}
+            className={`rounded-full bg-brand px-6 py-2.5 text-sm font-medium text-white shadow-[0_6px_16px_rgba(146,86,169,0.25)] hover:bg-brand-dark disabled:cursor-not-allowed disabled:bg-ink-faint disabled:shadow-none disabled:hover:bg-ink-faint ${FOCUS_RING}`}
           >
             Next
           </button>
+          {selectedLevels.length > 0 && !selectedQualificationDetailsOk() ? (
+            <p role="alert" className="max-w-sm text-right text-xs text-[#b45309]">
+              {MISSING_QUALIFICATION_DETAILS_HINT}
+            </p>
+          ) : null}
         </div>
     </div>
       )}
@@ -1405,13 +1447,14 @@ function EducationBlock({
   error,
   parseSource,
   levelNotes,
+  usedSavedReading,
   onRead,
   onChange,
   onFieldFinal,
 }: {
   degreeLevel: DegreeLevel;
-  /** Business Bachelor / Master / PhD: tagged for manual review. */
-  businessDegree: BusinessTagKind | null;
+  /** Non-engineering Bachelor / Master / PhD: tagged with its category. */
+  businessDegree: NonEngineeringTag | null;
   value: Bachelors;
   documents: CaseDocument[];
   fieldMeta: (field: string) => FieldSource | undefined;
@@ -1422,6 +1465,8 @@ function EducationBlock({
   error: string | null;
   parseSource: "groq" | "heuristic" | null;
   levelNotes: string[];
+  /** True when the last Read reused the cached parse for this file. */
+  usedSavedReading?: boolean;
   onRead: () => void;
   onChange: <K extends keyof Bachelors>(key: K, value: Bachelors[K]) => void;
   onFieldFinal: (field: string, value: string | null) => void;
@@ -1449,20 +1494,27 @@ function EducationBlock({
           )
         }
         action={
-          <button
-            type="button"
-            disabled={!ready || blocked || reading}
-            onClick={onRead}
-            className={BTN_PRIMARY}
-          >
-            {reading ? "Reading…" : "Read"}
-          </button>
+          <div className="flex flex-col items-end gap-1">
+            <button
+              type="button"
+              disabled={!ready || blocked || reading}
+              onClick={onRead}
+              className={BTN_PRIMARY}
+            >
+              {reading ? "Reading…" : "Read"}
+            </button>
+            {usedSavedReading ? (
+              <p className="max-w-[11rem] text-right text-[10px] leading-snug text-ink-faint">
+                Using saved transcript reading
+              </p>
+            ) : null}
+          </div>
         }
       />
       {error ? <p role="alert" className="mb-3 text-sm text-[#b45309]">{error}</p> : null}
       {businessDegree ? (
         <div className="mb-3">
-          <BusinessDegreeTag kind={businessDegree} />
+          <BusinessDegreeTag kind={businessDegree.kind} category={businessDegree.category} />
         </div>
       ) : null}
       {levelNotes.length ? (
@@ -1476,6 +1528,14 @@ function EducationBlock({
             </span>
           ))}
         </div>
+      ) : null}
+      {parseSource && isMissingDegreeTitle(value.degreeTitle) ? (
+        <p
+          role="alert"
+          className="mb-3 rounded-lg bg-[#fff7ed] px-3 py-2 text-sm text-[#b45309] ring-1 ring-[#fdba74]/60"
+        >
+          {MISSING_DEGREE_TITLE_HINT}
+        </p>
       ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field
@@ -1532,11 +1592,27 @@ function EducationBlock({
             ))}
           </select>
         </label>
-        <Field
-          label="Field of study"
-          value={meta(FIELD_OF_STUDY_FIELD)?.finalValue ?? ""}
-          onChange={(v) => onFieldFinal(FIELD_OF_STUDY_FIELD, v.trim() ? v : null)}
-        />
+        <div className="sm:col-span-2">
+          <FieldOfStudySelect
+            id={meta(FIELD_OF_STUDY_ID_FIELD)?.finalValue ?? null}
+            label={meta(FIELD_OF_STUDY_FIELD)?.finalValue ?? null}
+            extractedId={meta(FIELD_OF_STUDY_ID_FIELD)?.extractedValue ?? null}
+            extractedLabel={meta(FIELD_OF_STUDY_FIELD)?.extractedValue ?? null}
+            source={
+              docTypeFor(FIELD_OF_STUDY_ID_FIELD) ||
+              docTypeFor(FIELD_OF_STUDY_FIELD) ||
+              undefined
+            }
+            confirmed={Boolean(
+              meta(FIELD_OF_STUDY_ID_FIELD)?.finalValue ??
+                meta(FIELD_OF_STUDY_FIELD)?.finalValue,
+            )}
+            onChange={(next) => {
+              onFieldFinal(FIELD_OF_STUDY_ID_FIELD, next.id);
+              onFieldFinal(FIELD_OF_STUDY_FIELD, next.label);
+            }}
+          />
+        </div>
       </div>
     </section>
   );

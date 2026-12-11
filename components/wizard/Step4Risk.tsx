@@ -27,6 +27,11 @@ import {
   precedentRiskBadge,
   riskBadge,
 } from "@/lib/riskDisplay";
+import {
+  etDualScoreNote,
+  familyPrimaryTitle,
+} from "@/lib/occupationScoreDisplay";
+import { EtDualScoreLine } from "./EtDualScoreLine";
 
 const PAGE_SIZE = 10;
 
@@ -1023,6 +1028,30 @@ export function Step4Risk({
                 <p className="mt-1 text-4xl font-semibold tabular-nums tracking-tight text-ink">
                   {formatPct(risk.overallPct)}
                 </p>
+                {(() => {
+                  const etCand = assessment?.candidates?.find(
+                    (c) =>
+                      String(c.anzscoCode).replace(/\s+/g, "") ===
+                      String(risk.anzscoCode).replace(/\s+/g, ""),
+                  );
+                  const dual = etDualScoreNote(
+                    assessment?.familyAdjustment?.maybeSuitable,
+                    familyPrimaryTitle(
+                      assessment?.familyAdjustment,
+                      assessment?.candidates,
+                    ) ?? assessment?.familyAdjustment?.occupations?.find((o) => o.isPrimary)?.title,
+                    {
+                      forAnzscoCode: risk.anzscoCode,
+                      candidateConfidence: etCand?.confidenceScore,
+                      riskOverallPct: risk.overallPct,
+                    },
+                  );
+                  return dual ? (
+                    <div className="max-w-xl">
+                      <EtDualScoreLine note={dual} />
+                    </div>
+                  ) : null;
+                })()}
               </div>
             </div>
           </section>

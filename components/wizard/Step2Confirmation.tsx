@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AWARD_LEVEL_OPTIONS,
   awardOptionLabel,
   type AwardLevel,
+  type BusinessDegreeFlag,
   type ExperienceRow,
   type QualificationTranscriptSummary,
   type TranscriptDataSummary,
@@ -16,11 +17,28 @@ import {
 } from "@/lib/wizard";
 import type { DegreeLevel } from "@/lib/types";
 import { BTN_PRIMARY, BTN_SECONDARY, FOCUS_RING, Spinner } from "./UploadTile";
-import { DurationStatusPill, formatCountedDuration, formatYears } from "./transcriptUi";
-import { LateralEntrySection } from "./LateralEntryCard";
+import {
+  DurationStatusPill,
+  DurationSummary,
+  formatYears,
+  qualificationDisplayTitle,
+} from "./transcriptUi";
+import {
+  LateralEntrySection,
+  lateralEntryBlockingReason,
+  lateralEntryNeedsAnswer,
+} from "./LateralEntryCard";
 import { engineeringCheckboxChecked } from "@/lib/engineeringTitle";
-import { continueBlockReason } from "@/lib/fieldConflict";
-import { businessDegreeTags } from "@/lib/businessDegree";
+import {
+  canSendDurationToManualReview,
+  continueBlockReason,
+  isMissingDegreeTitle,
+  isMissingFieldOfStudy,
+  MISSING_DEGREE_TITLE_HINT,
+  qualificationDetailsOk,
+} from "@/lib/fieldConflict";
+import { isBusinessNonEngineeringField, nonEngineeringTags } from "@/lib/businessDegree";
+import { readMetaFooter } from "@/lib/readMeta";
 import { BusinessDegreeTag } from "./BusinessDegree";
 
 /** Correction from the study duration row; undefined = unchanged, null = clear. */
@@ -45,7 +63,10 @@ export function Step2Confirmation({
   onEngineeringTitledChange,
   onBack,
   onNext,
+  /** Duration could not be read: same manual-review path as a business degree. */
+  onSendToManualReview,
   nextBusy,
+  nonEngineeringFlag,
 }: {
   caseId: string | null;
   selectedLevels: DegreeLevel[];
@@ -71,11 +92,11 @@ export function Step2Confirmation({
   onEngineeringTitledChange: (value: boolean) => void;
   onBack: () => void;
   onNext: () => void;
+  onSendToManualReview?: () => void;
   nextBusy?: boolean;
+  /** Gate 1's NON_ENGINEERING_DEGREE flag from the last assessment (names the discipline). */
+  nonEngineeringFlag?: BusinessDegreeFlag | null;
 }) {
-  const engineeringTitleSuggested = (transcriptData?.qualifications ?? []).some(
-    (q) => q.titleNamesEngineering,
-  );
   const blocks: ConfirmationQualification[] = buildConfirmationQualifications(
     selectedLevels,
     qualifications,
@@ -84,34 +105,68 @@ export function Step2Confirmation({
   );
   const summaryFor = (level: DegreeLevel) =>
     transcriptData?.qualifications.find((q) => q.degreeLevel === level) ?? null;
-  const businessTags = businessDegreeTags(
+  const businessField = selectedLevels.some((level) => {
+    const q = summaryFor(level);
+    return (
+      q?.fieldOfStudyId === "business" ||
+      isBusinessNonEngineeringField(q?.fieldOfStudy)
+    );
+  });
+  const engineeringTitleSuggested = (transcriptData?.qualifications ?? []).some(
+    (q) => q.titleNamesEngineering,
+  );
+  const engineeringTitled = engineeringCheckboxChecked(
+    engineeringTitledDegree,
+    engineeringTitleSuggested,
+    { businessField },
+  );
+  const businessTags = nonEngineeringTags(
     blocks.map((b) => ({
       degreeLevel: b.degreeLevel,
       title: qualifications[b.degreeLevel]?.degreeTitle,
       field: summaryFor(b.degreeLevel)?.fieldOfStudy,
     })),
     engineeringTitledDegree,
+    nonEngineeringFlag,
   );
   const lateral = transcriptData?.lateralEntry ?? null;
-  const showLateral =
-    Boolean(caseId) && !transcriptLoading && lateral != null && lateral.route !== 1 && selectedLevels.includes("bachelor");
-  const lateralOpen = showLateral && lateral!.step !== "done";
-  // The lateral-entry dialog opens by itself once on entering Verify details
-  // while the check is unanswered; Continue reopens it until it is resolved.
+  const needsLateralAnswer = Boolean(caseId) &&
+    !transcriptLoading &&
+    selectedLevels.includes("bachelor") &&
+    lateralEntryNeedsAnswer(lateral, { engineeringTitled });
   const [lateralDialog, setLateralDialog] = useState(false);
-  const [lateralAutoOpened, setLateralAutoOpened] = useState(false);
-  if (lateralOpen && !lateralAutoOpened) {
-    setLateralAutoOpened(true);
-    setLateralDialog(true);
-  }
-  // A missing duration does not block: Gate 1 sends it to manual review.
+  // Uncertain duration (no assessor entry) blocks Continue until it is entered.
+  const selectedDurationOk =
+    !transcriptData?.qualifications?.length ||
+    transcriptData.qualifications
+      .filter((q) => selectedLevels.includes(q.degreeLevel))
+      .every((q) => q.durationCheck.ok);
+  const qualificationDetailsReady = qualificationDetailsOk(
+    selectedLevels,
+    (level) => qualifications[level as DegreeLevel]?.degreeTitle,
+    (level) => {
+      const q = summaryFor(level as DegreeLevel);
+      return { id: q?.fieldOfStudyId, label: q?.fieldOfStudy };
+    },
+  );
   const blockReason = continueBlockReason({
     hasTranscriptData: Boolean(transcriptData),
     loading: transcriptLoading,
-    lateralOpen,
+    lateralOpen: needsLateralAnswer,
+    lateralReason: lateralEntryBlockingReason(lateral, { engineeringTitled }),
     subjectCount: transcriptData?.subjectCount,
+    qualificationDetailsOk: qualificationDetailsReady,
+    durationOk: selectedDurationOk,
   });
   const canContinue = blockReason == null;
+  const canSendDuration = canSendDurationToManualReview({
+    durationOk: selectedDurationOk,
+    hasTranscriptData: Boolean(transcriptData),
+    loading: transcriptLoading,
+    lateralOpen: needsLateralAnswer,
+    subjectCount: transcriptData?.subjectCount,
+    qualificationDetailsOk: qualificationDetailsReady,
+  });
 
   return (
     <div>
@@ -147,9 +202,27 @@ export function Step2Confirmation({
                     {block.label}
                   </p>
                   {businessTags.has(block.degreeLevel) ? (
-                    <BusinessDegreeTag kind={businessTags.get(block.degreeLevel)} withNote />
+                    <BusinessDegreeTag
+                      kind={businessTags.get(block.degreeLevel)!.kind}
+                      category={businessTags.get(block.degreeLevel)!.category}
+                      withNote
+                    />
                   ) : null}
                 </div>
+                {isMissingDegreeTitle(qualifications[block.degreeLevel]?.degreeTitle) ||
+                isMissingFieldOfStudy(
+                  summaryFor(block.degreeLevel)?.fieldOfStudyId,
+                  summaryFor(block.degreeLevel)?.fieldOfStudy,
+                ) ? (
+                  <p
+                    role="alert"
+                    className="mb-2 rounded-lg bg-[#fff7ed] px-2.5 py-1.5 text-xs text-[#b45309] ring-1 ring-[#fdba74]/60"
+                  >
+                    {isMissingDegreeTitle(qualifications[block.degreeLevel]?.degreeTitle)
+                      ? MISSING_DEGREE_TITLE_HINT
+                      : "Please set the field of study (go back to Upload & details)."}
+                  </p>
+                ) : null}
                 <dl className="grid gap-2 text-sm sm:grid-cols-2">
                   <div>
                     <dt className="text-ink-muted">Degree title</dt>
@@ -194,6 +267,11 @@ export function Step2Confirmation({
                     <dd className="font-medium text-ink">
                       {summaryFor(block.degreeLevel)?.fieldOfStudy?.trim() || "—"}
                     </dd>
+                    {summaryFor(block.degreeLevel)?.fieldOfStudyId === "others" ? (
+                      <p className="mt-1 rounded-lg bg-[#fff7ed] px-2.5 py-1 text-xs text-[#b45309] ring-1 ring-[#fdba74]/60">
+                        Not on the standard list — manual review
+                      </p>
+                    ) : null}
                   </div>
                 </dl>
               </div>
@@ -209,17 +287,18 @@ export function Step2Confirmation({
         error={transcriptError}
         onRetry={onRetryTranscriptData}
         onCorrect={onCorrect}
+        lateral={
+          needsLateralAnswer && caseId && lateral
+            ? {
+                caseId,
+                view: lateral,
+                onChange: onTranscriptDataChange,
+                open: lateralDialog,
+                onOpenChange: setLateralDialog,
+              }
+            : null
+        }
       />
-
-      {showLateral ? (
-        <LateralEntrySection
-          caseId={caseId!}
-          view={lateral!}
-          onChange={onTranscriptDataChange}
-          open={lateralDialog}
-          onOpenChange={setLateralDialog}
-        />
-      ) : null}
 
       <section className="mb-5 rounded-2xl border border-line bg-card p-5 shadow-[0_1px_0_rgba(36,31,42,0.04)]">
         <h3 className="mb-4 text-base font-semibold text-ink">
@@ -283,10 +362,7 @@ export function Step2Confirmation({
           <input
             type="checkbox"
             className="mt-1 h-4 w-4 accent-brand"
-            checked={engineeringCheckboxChecked(
-              engineeringTitledDegree,
-              engineeringTitleSuggested,
-            )}
+            checked={engineeringTitled}
             onChange={(e) => onEngineeringTitledChange(e.target.checked)}
           />
           <span className="text-sm font-medium text-ink">
@@ -295,7 +371,7 @@ export function Step2Confirmation({
         </label>
       </section>
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBack}
@@ -303,23 +379,38 @@ export function Step2Confirmation({
         >
           Back
         </button>
-        <div className="flex items-center gap-3">
-          {blockReason === "No subjects found" ? (
-            <p role="status" className="text-sm text-ink-muted">
-              No subjects found
+        <div className="flex flex-col items-end gap-1">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {canSendDuration && onSendToManualReview ? (
+              <button
+                type="button"
+                onClick={onSendToManualReview}
+                disabled={nextBusy}
+                className={`${BTN_SECONDARY} px-5 py-2.5 disabled:cursor-not-allowed disabled:opacity-60`}
+              >
+                {nextBusy ? "Sending…" : "Send to manual review"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onNext}
+              disabled={nextBusy || !canContinue}
+              title={blockReason ?? undefined}
+              className={`${BTN_PRIMARY} px-5 py-2.5 disabled:cursor-not-allowed disabled:bg-ink-faint disabled:opacity-100 disabled:shadow-none disabled:hover:bg-ink-faint`}
+            >
+              {nextBusy ? "Assessing…" : "Continue to ANZSCO assessment"}
+            </button>
+          </div>
+          {blockReason ? (
+            <p role="alert" className="max-w-sm text-right text-xs text-[#b45309]">
+              {blockReason}
             </p>
           ) : null}
-          <button
-            type="button"
-            onClick={lateralOpen ? () => setLateralDialog(true) : onNext}
-            disabled={nextBusy || (!canContinue && !lateralOpen)}
-            title={blockReason ?? undefined}
-            className="rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-white shadow-[0_6px_16px_rgba(146,86,169,0.25)] disabled:opacity-60 hover:bg-brand-dark"
-          >
-            {nextBusy ? "Assessing…" : "Continue to ANZSCO assessment"}
-          </button>
         </div>
       </div>
+      {readMetaFooter(transcriptData?.readMeta) ? (
+        <p className="mt-6 text-[11px] text-ink-faint">{readMetaFooter(transcriptData?.readMeta)}</p>
+      ) : null}
     </div>
   );
 }
@@ -331,6 +422,7 @@ function DurationCheckSection({
   error,
   onRetry,
   onCorrect,
+  lateral,
 }: {
   selectedLevels: DegreeLevel[];
   data: TranscriptDataSummary | null;
@@ -338,6 +430,13 @@ function DurationCheckSection({
   error: string | null;
   onRetry: () => void;
   onCorrect: (degreeLevel: DegreeLevel, correction: DurationCorrection) => Promise<void>;
+  lateral: {
+    caseId: string;
+    view: NonNullable<TranscriptDataSummary["lateralEntry"]>;
+    onChange: (data: TranscriptDataSummary) => void;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+  } | null;
 }) {
   const rows = (data?.qualifications ?? []).filter((q) => selectedLevels.includes(q.degreeLevel));
   return (
@@ -368,6 +467,15 @@ function DurationCheckSection({
           ))}
         </div>
       )}
+      {lateral ? (
+        <LateralEntrySection
+          caseId={lateral.caseId}
+          view={lateral.view}
+          onChange={lateral.onChange}
+          open={lateral.open}
+          onOpenChange={lateral.onOpenChange}
+        />
+      ) : null}
     </section>
   );
 }
@@ -393,17 +501,17 @@ function DurationCheckRow({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-          {q.title?.trim() || q.degreeLevel}
+          {qualificationDisplayTitle(q)}
         </p>
         <DurationStatusPill status={check.status} />
       </div>
-      <p className="mt-2 text-sm font-medium text-ink">
-        {q.effective.countedYears == null ? "Not available" : formatCountedDuration(q)}
-      </p>
-      <p className="mt-1 text-xs leading-relaxed text-ink-muted">{check.message}</p>
+      <div className="mt-2">
+        <DurationSummary q={q} uncertain={needsReview} />
+      </div>
       {showForm ? (
         <CorrectionForm
           q={q}
+          autoFocusDuration={needsReview}
           onCancel={needsReview ? undefined : () => setOpen(false)}
           onSave={async (c) => {
             await onCorrect(c);
@@ -427,10 +535,12 @@ function CorrectionForm({
   q,
   onCancel,
   onSave,
+  autoFocusDuration = false,
 }: {
   q: QualificationTranscriptSummary;
   onCancel?: () => void;
   onSave: (c: DurationCorrection) => Promise<void>;
+  autoFocusDuration?: boolean;
 }) {
   const text = (n: number | null) => (n == null ? "" : String(Math.round(n * 100) / 100));
   // A default duration is not an entry: start empty so saving keeps it a default.
@@ -438,6 +548,15 @@ function CorrectionForm({
   const [award, setAward] = useState<string>(q.awardManual ? q.award : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const durationRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!autoFocusDuration) return;
+    const node = durationRef.current;
+    if (!node) return;
+    node.focus();
+    node.select();
+  }, [autoFocusDuration]);
 
   function years(value: string, label: string): number | null {
     const t = value.trim();
@@ -472,6 +591,10 @@ function CorrectionForm({
     }
   }
 
+  const durationInputClass = autoFocusDuration
+    ? `${INPUT} border-[#fdba74] bg-white ring-2 ring-[#fdba74]/50 focus:border-[#f59e0b] focus:ring-[#f59e0b]/40`
+    : INPUT;
+
   return (
     <form
       className="mt-3 border-t border-line pt-3"
@@ -483,7 +606,14 @@ function CorrectionForm({
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block">
           <span className="mb-1.5 block text-sm font-medium text-ink">Study duration (years)</span>
-          <input className={INPUT} inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} />
+          <input
+            ref={durationRef}
+            className={durationInputClass}
+            inputMode="decimal"
+            value={counted}
+            onChange={(e) => setCounted(e.target.value)}
+            aria-invalid={autoFocusDuration || undefined}
+          />
           <span className="mt-1 block text-xs text-ink-muted">
             From transcript: {formatYears(q.transcript.countedYears)}
           </span>

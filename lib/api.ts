@@ -286,17 +286,20 @@ export async function runAssessment(
     rescore?: boolean;
     manualOccupation?: string | null;
     continueOccupation?: string | null;
+    durationManualReview?: boolean;
   },
 ): Promise<import("./types").AssessmentResult> {
   const body: {
     rescore: boolean;
     manualOccupation?: string | null;
     continueOccupation?: string | null;
+    durationManualReview?: boolean;
   } = {
     rescore: opts?.rescore ?? false,
   };
   if (opts?.manualOccupation !== undefined) body.manualOccupation = opts.manualOccupation;
   if (opts?.continueOccupation !== undefined) body.continueOccupation = opts.continueOccupation;
+  if (opts?.durationManualReview) body.durationManualReview = true;
   return api(`/cases/${caseId}/assess`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -441,7 +444,11 @@ export async function patchRiskCompetence(
 /** Step 6 — saved approve / reject decision (null when still pending). */
 export async function getCaseReview(
   caseId: string,
-): Promise<{ review: CaseReview | null; businessDegree?: import("./types").BusinessDegreeFlag | null }> {
+): Promise<{
+  review: CaseReview | null;
+  businessDegree?: import("./types").BusinessDegreeFlag | null;
+  durationUnknown?: import("./types").DurationUnknownFlag | null;
+}> {
   return api(`/cases/${caseId}/review`);
 }
 
