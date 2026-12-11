@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { hasLateralEntryStatus, LateralEntryPill } from "./LateralEntryPill";
-import { BusinessDegreeBanner } from "./BusinessDegree";
+import { BusinessDegreeBanner, DurationUnknownBanner } from "./BusinessDegree";
 import type {
   AssessmentResult,
   DegreeLevel,
@@ -24,6 +24,20 @@ import {
   riskBandRange,
   type AssessmentSummary,
 } from "@/lib/riskDisplay";
+import {
+  etDualScoreNote,
+  familyPrimaryTitle,
+  resolveDisplayOwnMatchPct,
+} from "@/lib/occupationScoreDisplay";
+import { engineeringCheckboxChecked } from "@/lib/engineeringTitle";
+import {
+  buildOccupationCards,
+  formatScorePct,
+  occupationCardTieNote,
+  orderOccupationCards,
+  trackPrioritiesFromGate1,
+} from "@/lib/occupationCardRank";
+import { EtDualScoreLine } from "./EtDualScoreLine";
 
 const LABEL =
   "text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted";
@@ -215,6 +229,33 @@ export function Step5FinalReview({
     [assessment, occupation],
   );
 
+  const rankCtx = useMemo(() => {
+    const usedQual = (assessment?.gate1?.qualifications ?? []).find((q) => q.used);
+    return {
+      degreeTitle:
+        usedQual?.title ??
+        assessment?.gate1?.qualificationUsed ??
+        assessment?.degreeField?.sourceTitle ??
+        null,
+      fieldOfStudy: assessment?.degreeField?.label ?? null,
+      trackPriorities: trackPrioritiesFromGate1(assessment?.gate1?.tracks),
+    };
+  }, [assessment]);
+  const rankedCards = useMemo(() => {
+    const family = assessment?.familyAdjustment ?? null;
+    const candidates = assessment?.candidates?.slice(0, 4) ?? [];
+    if (!candidates.length && !family?.maybeSuitable) return [];
+    return orderOccupationCards(buildOccupationCards(candidates, family), rankCtx);
+  }, [assessment, rankCtx]);
+  const rankingTieNotes = rankedCards
+    .map((card, index) => ({
+      card,
+      note: occupationCardTieNote(rankedCards, index, rankCtx),
+    }))
+    .filter((row): row is { card: (typeof rankedCards)[number]; note: string } =>
+      Boolean(row.note),
+    );
+
   const lateralView = assessment?.lateralEntry ?? transcriptData?.lateralEntry;
 
   const degreeBlocks = useMemo(
@@ -249,6 +290,67 @@ export function Step5FinalReview({
     : null;
   const competent = risk?.competence === "competent";
   const determination = determinationText(summary?.determination);
+  const etRiskDual = useMemo(() => {
+    const code = risk?.anzscoCode ?? occupation?.code;
+    const etCand = assessment?.candidates?.find(
+      (c) =>
+        String(c.anzscoCode).replace(/\s+/g, "") ===
+        String(code ?? "").replace(/\s+/g, ""),
+    );
+    return etDualScoreNote(
+      assessment?.familyAdjustment?.maybeSuitable,
+      familyPrimaryTitle(assessment?.familyAdjustment, assessment?.candidates) ??
+        assessment?.familyAdjustment?.occupations?.find((o) => o.isPrimary)?.title,
+      {
+        forAnzscoCode: code,
+        candidateConfidence: etCand?.confidenceScore,
+        riskOverallPct: risk?.overallPct,
+      },
+    );
+  }, [assessment, risk?.anzscoCode, risk?.overallPct, occupation?.code]);
+  const confidenceDisplayPct = useMemo(() => {
+    const et = assessment?.familyAdjustment?.maybeSuitable;
+    const code = summary?.anzscoCode ?? risk?.anzscoCode ?? occupation?.code;
+    if (
+      et &&
+      code &&
+      String(et.anzscoCode).replace(/\s+/g, "") === String(code).replace(/\s+/g, "") &&
+      typeof et.adjustedConfidence === "number" &&
+      Number.isFinite(et.adjustedConfidence)
+    ) {
+      // Single ET card final score (same as Step 3 / ranking).
+      return et.adjustedConfidence;
+    }
+    return resolveDisplayOwnMatchPct(summary?.confidenceScore, {
+      candidateConfidence: summary?.confidenceScore,
+      riskOverallPct: risk?.overallPct,
+    });
+  }, [
+    assessment?.familyAdjustment?.maybeSuitable,
+    summary?.anzscoCode,
+    summary?.confidenceScore,
+    risk?.anzscoCode,
+    risk?.overallPct,
+    occupation?.code,
+  ]);
+  const engineeringTitleSuggested = useMemo(
+    () => (transcriptData?.qualifications ?? []).some((q) => q.titleNamesEngineering),
+    [transcriptData],
+  );
+  const engineeringTitledDisplay = useMemo(() => {
+    if (engineeringTitledDegree != null || engineeringTitleSuggested) {
+      return engineeringCheckboxChecked(
+        engineeringTitledDegree,
+        engineeringTitleSuggested,
+      );
+    }
+    // Fallback when transcript summary lacks the flag: infer from degree titles.
+    const titles = Object.values(qualifications)
+      .map((q) => q?.degreeTitle ?? "")
+      .join(" ");
+    if (/\bengineering\b|\bengineer\b/i.test(titles)) return true;
+    return null;
+  }, [engineeringTitledDegree, engineeringTitleSuggested, qualifications]);
 
   return (
     <div>
@@ -265,6 +367,9 @@ export function Step5FinalReview({
       <div className="space-y-4">
         {assessment?.gate1?.businessDegree ? (
           <BusinessDegreeBanner flag={assessment.gate1.businessDegree} compact />
+        ) : null}
+        {assessment?.gate1?.durationUnknown ? (
+          <DurationUnknownBanner flag={assessment.gate1.durationUnknown} compact />
         ) : null}
         {/* Hero — nominated occupation */}
         <section className="rounded-2xl border border-brand-muted bg-brand-soft p-5 shadow-[0_8px_24px_rgba(146,86,169,0.12)] sm:p-6">
@@ -361,7 +466,7 @@ export function Step5FinalReview({
           <dl className="mt-3 grid gap-3 border-t border-line pt-3 sm:grid-cols-2">
             <DetailItem
               label="Engineering-titled degree"
-              value={yesNo(engineeringTitledDegree)}
+              value={yesNo(engineeringTitledDisplay)}
             />
             {hasLateralEntryStatus(lateralView) ? (
               <DetailItem label="Lateral entry" value={<LateralEntryPill view={lateralView} />} />
@@ -441,15 +546,15 @@ export function Step5FinalReview({
                 <MetricTile
                   label="Confidence"
                   value={
-                    summary.confidenceScore != null
-                      ? `${Math.round(summary.confidenceScore)}%`
+                    confidenceDisplayPct != null
+                      ? formatScorePct(confidenceDisplayPct)
                       : summary.confidence
                         ? summary.confidence[0]!.toUpperCase() +
                           summary.confidence.slice(1)
                         : "—"
                   }
                   hint={
-                    summary.confidenceScore != null && summary.confidence
+                    confidenceDisplayPct != null && summary.confidence
                       ? `${summary.confidence} confidence`
                       : undefined
                   }
@@ -460,7 +565,25 @@ export function Step5FinalReview({
                 />
               </div>
               <dl className="mt-3 grid gap-3 border-t border-line pt-3 sm:grid-cols-3">
-                <DetailItem label="Recommended" value={yesNo(summary.recommended)} />
+                {(() => {
+                  const etLabel =
+                    assessment?.familyAdjustment?.maybeSuitable &&
+                    String(summary.anzscoCode ?? "")
+                      .replace(/\s+/g, "") ===
+                      String(
+                        assessment.familyAdjustment.maybeSuitable.anzscoCode,
+                      ).replace(/\s+/g, "")
+                      ? assessment.familyAdjustment.maybeSuitable.label
+                      : null;
+                  return etLabel ? (
+                    <DetailItem label="Suitability" value={etLabel} />
+                  ) : (
+                    <DetailItem
+                      label="Recommended"
+                      value={yesNo(summary.recommended)}
+                    />
+                  );
+                })()}
                 {summary.track === "engineering_associate" ? null : (
                   <DetailItem
                     label="Capstone gate (Tier 3)"
@@ -476,6 +599,24 @@ export function Step5FinalReview({
                 <p className="mt-3 text-xs leading-relaxed text-ink-muted">
                   {summary.workExperienceAnalysis}
                 </p>
+              ) : null}
+              {rankingTieNotes.length ? (
+                <ul className="mt-3 space-y-2 border-t border-line pt-3">
+                  {rankingTieNotes.map((row) => (
+                    <li key={`${row.card.anzscoCode}:${row.card.title}`}>
+                      <p className="text-xs font-medium text-ink">
+                        {row.card.title}
+                        <span className="font-mono tabular-nums text-ink-muted">
+                          {" "}
+                          · {formatScorePct(row.card.displayedScore)}
+                        </span>
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">
+                        {row.note}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
               ) : null}
             </>
           ) : (
@@ -511,6 +652,11 @@ export function Step5FinalReview({
                       ? " · related work experience noted (context only)"
                       : ""}
                   </p>
+                  {etRiskDual ? (
+                    <div className="max-w-xl">
+                      <EtDualScoreLine note={etRiskDual} />
+                    </div>
+                  ) : null}
                 </div>
                 {badge ? (
                   <span

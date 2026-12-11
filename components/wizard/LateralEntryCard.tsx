@@ -19,6 +19,7 @@ import {
   UploadTile,
   type ChipStatus,
 } from "./UploadTile";
+import { isDurationLateralReason } from "./transcriptUi";
 
 type Answer = "yes" | "no";
 
@@ -65,9 +66,32 @@ function YesNo({
   );
 }
 
-/** True when Verify details must hold Continue until the lateral-entry check is answered. */
-export function lateralEntryNeedsAnswer(view: LateralEntryView | null | undefined): boolean {
+/**
+ * Shared: show the lateral-entry Yes/No (Study duration) and gate Continue.
+ * Engineering bachelor under 4 years only. Non-engineering (Business field or
+ * unticked) never needs an answer.
+ */
+export function lateralEntryNeedsAnswer(
+  view: LateralEntryView | null | undefined,
+  opts?: { engineeringTitled?: boolean },
+): boolean {
+  if (opts?.engineeringTitled === false) return false;
   return Boolean(view && view.route !== 1 && view.route !== 4 && view.step !== "done");
+}
+
+/** Continue-block reason that matches the current missing lateral step. */
+export function lateralEntryBlockingReason(
+  view: LateralEntryView | null | undefined,
+  opts?: { engineeringTitled?: boolean },
+): string | null {
+  if (!lateralEntryNeedsAnswer(view, opts) || !view) return null;
+  if (view.step === "ask" || view.step === "reconfirm") {
+    return "Answer the lateral-entry question first";
+  }
+  if (view.step === "upload") {
+    return "Upload the earlier-study transcript (diploma) to continue";
+  }
+  return "Complete the lateral-entry check to continue";
 }
 
 /** One-line status for the Verify details row. */
@@ -284,6 +308,8 @@ export function LateralEntrySection({
   const reading = busy === "read" || (view.step === "upload" && pending);
 
   if (view.route === 4) {
+    // Duration uncertainty is already shown in the Study duration section on this screen.
+    if (isDurationLateralReason(view.reason)) return null;
     return (
       <section className="mb-5 rounded-2xl border border-[#fdba74] bg-[#fffaf3] px-5 py-4">
         <h3 className="text-base font-semibold text-ink">Lateral entry</h3>
@@ -294,25 +320,60 @@ export function LateralEntrySection({
 
   return (
     <>
-      <section
+      <div
         aria-label="Lateral entry"
-        className={`mb-5 flex flex-wrap items-center gap-3 rounded-2xl border px-5 py-4 ${
-          resolved && !view.flagged ? "border-line bg-card" : "border-[#fdba74] bg-[#fffaf3]"
+        className={`mt-4 rounded-xl border px-4 py-3 ${
+          resolved && !view.flagged ? "border-line bg-surface-subtle" : "border-[#fdba74] bg-[#fffaf3]"
         }`}
       >
-        <div className="min-w-0 flex-1">
-          <h3 className="text-base font-semibold text-ink">Lateral entry</h3>
-          <p className="mt-0.5 text-sm leading-snug text-ink-muted">{statusLine(view, reading, error)}</p>
+        <h4 className="text-sm font-semibold text-ink">Lateral entry</h4>
+        <p className="mt-1 text-sm leading-relaxed text-ink-muted">
+          The duration of this qualification is under four years. Did you enter it through
+          lateral entry, credit transfer or advanced standing based on previous study?
+        </p>
+        <div className="mt-3">
+          <YesNo label="Lateral entry" value={first} disabled={locked} onChange={(v) => void answer("answer", v)} />
         </div>
-        <button
-          type="button"
-          className={BTN_SECONDARY}
-          aria-haspopup="dialog"
-          onClick={() => onOpenChange(true)}
-        >
-          {resolved ? "Review" : view.step === "ask" ? "Answer" : "Open"}
-        </button>
-      </section>
+        {showReconfirm ? (
+          <div className="mt-3 space-y-2">
+            <p className="text-sm text-ink">
+              Transcript suggests earlier credit: {view.contradiction.reasons.join(" and ")}. Confirm again?
+            </p>
+            <YesNo label="Confirm lateral entry" value={again} disabled={locked} onChange={(v) => void answer("confirm", v)} />
+          </div>
+        ) : null}
+        {lateral ? (
+          <div className="mt-3 space-y-2">
+            {docs.map((d) => (
+              <FileChip
+                key={d.id}
+                name={d.name}
+                format={d.format}
+                status={chipStatus(d.status)}
+                error={d.status === "FAILED" ? d.error || "Could not read this file." : null}
+                actions={
+                  <button
+                    type="button"
+                    className={BTN_GHOST_DANGER}
+                    disabled={locked}
+                    onClick={() => remove(d.id)}
+                  >
+                    {busy === d.id ? "Removing…" : "Remove"}
+                  </button>
+                }
+              />
+            ))}
+            <UploadTile
+              label="Earlier-study transcript"
+              compact={docs.length > 0}
+              busy={busy === "upload"}
+              disabled={locked}
+              onFiles={upload}
+            />
+          </div>
+        ) : null}
+        <p className="mt-2 text-xs leading-snug text-ink-muted">{statusLine(view, reading, error)}</p>
+      </div>
 
       {open ? (
         <Modal
@@ -409,6 +470,9 @@ export function LateralEntrySection({
 /** Lateral-entry route shown after Verify details (routes 2–4 only). */
 export function lateralRouteLine(view: LateralEntryView | null | undefined): string | null {
   if (!view || view.route == null || view.route === 1) return null;
+  if (isDurationLateralReason(view.reason)) {
+    return "Enter the programme length in Study duration to continue.";
+  }
   return view.reason;
 }
 

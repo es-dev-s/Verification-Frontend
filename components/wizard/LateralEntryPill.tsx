@@ -1,4 +1,5 @@
 import type { LateralEntryView } from "@/lib/types";
+import { isDurationLateralReason } from "./transcriptUi";
 
 const PILL = "inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium";
 
@@ -15,13 +16,20 @@ export function hasLateralEntryStatus(view: LateralEntryView | null | undefined)
   return route === 2 || route === 3 || route === 4;
 }
 
+function lateralNote(view: LateralEntryView): string | null {
+  if (view.route !== 4 && !view.flagged) return null;
+  if (isDurationLateralReason(view.reason)) {
+    return "Enter the programme length in Study duration to continue.";
+  }
+  return view.reason;
+}
+
 /** Shared lateral-entry status pill (Assessment and Final review). */
 export function LateralEntryPill({ view }: { view: LateralEntryView | null | undefined }) {
   const route = view?.route;
   if (route !== 2 && route !== 3 && route !== 4) return null;
   const status = LATERAL_STATUS[route];
-  // Only a warning (manual review / contradiction) keeps its short reason; the routine sentence is dropped.
-  const note = route === 4 || view?.flagged ? view?.reason : null;
+  const note = lateralNote(view!);
   return (
     <>
       <span className={`${PILL} font-semibold ${status.className}`}>{status.label}</span>

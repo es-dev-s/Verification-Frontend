@@ -2,6 +2,10 @@
 export function engineeringCheckboxChecked(
   stored: boolean | null,
   titleNamesEngineering: boolean,
+  opts?: { businessField?: boolean },
 ): boolean {
-  return stored === true || (stored == null && titleNamesEngineering);
+  if (stored === true) return true;
+  if (stored === false) return false;
+  if (opts?.businessField) return false;
+  return titleNamesEngineering;
 }
