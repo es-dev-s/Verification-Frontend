@@ -10,7 +10,7 @@ import {
   nonEngineeringTagLabel,
   nonEngineeringTags,
 } from "./businessDegree";
-import type { AssessmentResult, BusinessDegreeFlag } from "./types";
+import type { BusinessDegreeFlag } from "./types";
 
 /** Same titles as Verification-backend src/assess/businessDegree.test.ts (the two matchers must agree). */
 const KEYWORD_CASES: Array<[string, string | null, string | null]> = [
@@ -196,11 +196,11 @@ describe("manual-review banner copy and ANZSCO hide", () => {
 
   it("hides the ANZSCO list when Gate 1 has a business-degree flag", () => {
     const withFlag = {
-      gate1: { businessDegree: flag, result: "manual_review" },
-    } as Pick<AssessmentResult, "gate1">;
+      gate1: { businessDegree: flag, result: "manual_review" as const },
+    };
     const without = {
-      gate1: { businessDegree: null, result: "open" },
-    } as Pick<AssessmentResult, "gate1">;
+      gate1: { businessDegree: null, result: "open" as const },
+    };
     assert.equal(hideAnzscoForBusinessDegree(withFlag), true);
     assert.equal(hideAnzscoForBusinessDegree(without), false);
     assert.equal(hideAnzscoForBusinessDegree(null), false);
@@ -236,7 +236,7 @@ describe("manual-review banner copy and ANZSCO hide", () => {
           method: null,
         },
       },
-    } as unknown as Pick<AssessmentResult, "gate1">;
+    };
     assert.equal(hideAnzscoForDurationUnknown(conflict), true);
   });
 });

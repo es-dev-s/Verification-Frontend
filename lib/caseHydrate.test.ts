@@ -146,7 +146,7 @@ describe("runHomeBoot", () => {
       },
       getCase: async (id: string) => payload({ id, documents: [], qualifications: [], experienceRows: [], fieldSources: [] }),
     };
-    const slot: { current: Promise<unknown> | null } = { current: null };
+    const slot: Parameters<typeof startHomeBoot>[0] = { current: null };
     const plan = planHomeBoot("");
     const [a, b] = await Promise.all([
       startHomeBoot(slot, plan, deps),

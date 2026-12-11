@@ -54,7 +54,7 @@ function cand(
     confidenceScore: score,
     recommended: true,
     matches: [],
-    missingSubjects: { tier1: [], tier2: [], tier3: [] },
+    missingSubjects: { tier1: [], tier2: [] },
     unmatched: [],
     track,
   };

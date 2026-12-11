@@ -6,7 +6,14 @@
  * Engineering Physics, Chemical Engineering) stay on the engineering path.
  */
 
-import type { AssessmentResult, BusinessDegreeFlag } from "./types";
+import type { BusinessDegreeFlag, Gate1Decision } from "./types";
+
+type Gate1VisibilityAssessment = {
+  gate1?: Pick<
+    Gate1Decision,
+    "result" | "businessDegree" | "durationUnknown" | "durationUncertain" | "fieldNotListed"
+  > | null;
+};
 
 const BUSINESS_KEYWORDS: ReadonlyArray<{ keyword: string; re: RegExp }> = [
   { keyword: "Business Administration", re: /\bbusiness\s+administration\b/i },
@@ -171,7 +178,7 @@ export function businessManualReviewCopy(flag: BusinessDegreeFlag): {
 
 /** Business-only cases must not show ANZSCO cards or the occupation picker. */
 export function hideAnzscoForBusinessDegree(
-  assessment: Pick<AssessmentResult, "gate1"> | null | undefined,
+  assessment: Gate1VisibilityAssessment | null | undefined,
 ): boolean {
   return Boolean(assessment?.gate1?.businessDegree);
 }
@@ -181,7 +188,7 @@ export function hideAnzscoForBusinessDegree(
  * (DURATION_UNKNOWN / DURATION_CONFLICT): no ANZSCO cards.
  */
 export function hideAnzscoForDurationUnknown(
-  assessment: Pick<AssessmentResult, "gate1"> | null | undefined,
+  assessment: Gate1VisibilityAssessment | null | undefined,
 ): boolean {
   return (
     assessment?.gate1?.durationUnknown?.reasonCode === "DURATION_UNKNOWN" ||
@@ -191,7 +198,7 @@ export function hideAnzscoForDurationUnknown(
 
 /** Field-not-listed ("Others") cases must not show ANZSCO cards either. */
 export function hideAnzscoForFieldNotListed(
-  assessment: Pick<AssessmentResult, "gate1"> | null | undefined,
+  assessment: Gate1VisibilityAssessment | null | undefined,
 ): boolean {
   return Boolean(assessment?.gate1?.fieldNotListed);
 }
