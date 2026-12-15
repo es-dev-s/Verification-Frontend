@@ -45,14 +45,21 @@ export function resolveDraftDegreeLevel(input: {
 }
 
 export type HomeBootPlan =
-  | { action: "load"; caseId: string }
+  | { action: "load"; caseId: string; initialStep?: 7 }
   | { action: "create" };
 
-/** `?case=<id>` reopens that case. Anything else starts a new one. */
+/** `?case=<id>` reopens that case; `step=7` opens Approval from client history. */
 export function planHomeBoot(search: string): HomeBootPlan {
   const raw = search.startsWith("?") ? search.slice(1) : search;
-  const id = new URLSearchParams(raw).get("case")?.trim() ?? "";
-  if (id) return { action: "load", caseId: id };
+  const params = new URLSearchParams(raw);
+  const id = params.get("case")?.trim() ?? "";
+  if (id) {
+    return {
+      action: "load",
+      caseId: id,
+      ...(params.get("step") === "7" ? { initialStep: 7 as const } : {}),
+    };
+  }
   return { action: "create" };
 }
 

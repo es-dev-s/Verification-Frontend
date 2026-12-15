@@ -75,7 +75,7 @@ function ClientCard({
   return (
     <li className="relative">
       <Link
-        href={`/?case=${encodeURIComponent(client.caseId)}`}
+        href={`/?case=${encodeURIComponent(client.caseId)}${client.manualReview ? "&step=7" : ""}`}
         className="block rounded-2xl border border-line bg-card py-3.5 pl-4 pr-12 transition hover:border-brand-muted hover:shadow-[0_8px_24px_rgba(146,86,169,0.10)] sm:pl-5 sm:pr-14"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -95,7 +95,8 @@ function ClientCard({
                   client.durationUnknown?.reasonMessage ??
                   client.durationUnknown?.reason ??
                   client.durationUncertain?.reasonMessage ??
-                  client.durationUncertain?.reason
+                  client.durationUncertain?.reason ??
+                  client.workflowRouting?.message
                 }
               />
             ) : null}

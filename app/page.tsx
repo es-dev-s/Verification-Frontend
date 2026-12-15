@@ -257,6 +257,9 @@ export default function Home() {
         hasRisk: Boolean(result.risk),
         restoreStep: true,
       });
+      if (plan.action === "load" && plan.initialStep) {
+        setWizardStep(plan.initialStep);
+      }
       setAssessment(result.payload.assessment ?? null);
       setRisk(result.risk);
       if (result.transcript) setTranscriptData(result.transcript);
@@ -1035,7 +1038,11 @@ export default function Home() {
       }
     >
       {wizardStep === 7 ? (
-        <Step6Approval caseId={caseId} onBack={() => goToReviewStep(6)} />
+        <Step6Approval
+          caseId={caseId}
+          assessment={assessment}
+          onBack={() => goToReviewStep(6)}
+        />
       ) : wizardStep === 6 ? (
         <Step5FinalReview
           risk={risk}
@@ -1081,12 +1088,27 @@ export default function Home() {
           onRunManualOccupation={(occupationId) =>
             void goToAssessmentStep({ manualOccupation: occupationId })
           }
-          onContinueOccupation={(occupation) =>
-            void goToAssessmentStep({ continueOccupation: occupation }).then((result) => {
-              const locked = result?.candidates?.find(
-                (c) => c.anzscoCode === result.assessorSelected?.anzscoCode,
-              ) ?? result?.candidates?.[0];
-              if (locked && result?.workflowRouting?.allowRisk !== false) {
+          onContinueOccupation={(occupationId) =>
+            void goToAssessmentStep({ continueOccupation: occupationId }).then((result) => {
+              if (!result) return;
+              const selected = result.assessorSelected;
+              const locked = selected
+                ? result.candidates?.find(
+                    (c) =>
+                      c.anzscoCode.replace(/\s+/g, "") ===
+                        selected.anzscoCode.replace(/\s+/g, "") &&
+                      c.title === selected.title,
+                  )
+                : undefined;
+              if (!locked) {
+                setAssessError(
+                  selected
+                    ? `Could not continue with ${selected.title} (${selected.anzscoCode}): its score was not returned.`
+                    : "Could not continue: the selected occupation was not saved.",
+                );
+                return;
+              }
+              if (result.workflowRouting?.allowRisk !== false) {
                 void goToRiskStep(locked);
               }
             })

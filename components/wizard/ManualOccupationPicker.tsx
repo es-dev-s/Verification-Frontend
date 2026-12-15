@@ -3,17 +3,25 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { getAssessOccupations } from "@/lib/api";
 import type { ManualOccupationOption } from "@/lib/types";
+import { studyFields } from "@/lib/fieldOfStudy";
 import { BTN_PRIMARY, FOCUS_RING } from "./UploadTile";
 
 const INPUT = `w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-sm text-ink transition focus:border-brand focus:ring-2 focus:ring-brand-ring/40 ${FOCUS_RING}`;
 
 type Current = { anzscoCode: string; title: string; occupationId: string } | null | undefined;
 
+const CHECK_SHORTCUT_FIELDS = [
+  { fieldId: "software_engineering", label: "Software Engineer" },
+  { fieldId: "biotechnology_biochemical", label: "Biotechnology/Biochemical" },
+  { fieldId: "electronics", label: "Electronics" },
+  { fieldId: "telecommunications", label: "Telecommunications" },
+] as const;
+
 /**
  * Step 4, Gate 1 = manual review: the assessor picks one ANZSCO occupation
  * (code or searchable name) and runs the normal matching for it only.
- * `compact`: one row (search by code or name + action), no section frame;
- * used by the always-on "Check an ANZSCO" row.
+ * `compact`: compact search/action layout with quick checks; used by the
+ * always-on "Check an ANZSCO" popup.
  */
 export function ManualOccupationPicker({
   current,
@@ -78,9 +86,55 @@ export function ManualOccupationPicker({
       if (picked) return true;
       if (/^\d{6}$/.test(c) && o.anzscoCode !== c && !q) return false;
       if (!q) return true;
-      return o.title.toLowerCase().includes(q) || o.anzscoCode.includes(q);
+      if (o.title.toLowerCase().includes(q) || o.anzscoCode.includes(q)) return true;
+      const optionCode = o.anzscoCode.replace(/\s+/g, "");
+      return studyFields().some((field) => {
+        const codes = field.matchingAnzsco ?? field.anzscoCodes;
+        if (!codes.includes(optionCode)) return false;
+        return [field.label, ...field.aliases].some((term) =>
+          term.toLowerCase().includes(q),
+        );
+      });
     });
   }, [options, query, code, picked]);
+
+  const checkShortcuts = useMemo(() => {
+    if (!options) return [];
+    return CHECK_SHORTCUT_FIELDS.flatMap(({ fieldId, label }) => {
+      const field = studyFields().find((item) => item.id === fieldId);
+      if (!field) return [];
+      const codes = field.matchingAnzsco ?? field.anzscoCodes;
+      const option = options.find((item) => codes.includes(item.anzscoCode) && item.available);
+      return option ? [{ label, option, field }] : [];
+    });
+  }, [options]);
+
+  const checkDropdownItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const aliases = compact
+      ? checkShortcuts.filter(({ label, field }) => {
+          if (!q) return true;
+          return [label, field.label, ...field.aliases].some((term) =>
+            term.toLowerCase().includes(q),
+          );
+        })
+      : [];
+    const replacedIds = new Set(aliases.map(({ option }) => option.occupationId));
+    return [
+      ...aliases.map(({ label, option }) => ({
+        key: `alias-${option.anzscoCode}-${label}`,
+        label,
+        option,
+      })),
+      ...filtered
+        .filter((option) => !replacedIds.has(option.occupationId))
+        .map((option) => ({
+          key: `occupation-${option.anzscoCode}-${option.occupationId ?? option.title}`,
+          label: option.title,
+          option,
+        })),
+    ];
+  }, [compact, checkShortcuts, filtered, query]);
 
   function choose(o: ManualOccupationOption) {
     setCode(o.anzscoCode);
@@ -148,26 +202,26 @@ export function ManualOccupationPicker({
                 role="listbox"
                 className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-[0_8px_24px_rgba(36,31,42,0.12)]"
               >
-                {filtered.length ? (
-                  filtered.map((o) => (
+                {checkDropdownItems.length ? (
+                  checkDropdownItems.map(({ key, label, option }) => (
                     <li
-                      key={`${o.anzscoCode}-${o.occupationId ?? o.title}`}
+                      key={key}
                       role="option"
-                      aria-selected={o.occupationId !== null && o.occupationId === pickedId}
-                      aria-disabled={!o.available}
+                      aria-selected={option.occupationId !== null && option.occupationId === pickedId}
+                      aria-disabled={!option.available}
                       onMouseDown={(e) => {
                         e.preventDefault();
-                        choose(o);
+                        choose(option);
                       }}
                       className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-2 text-sm hover:bg-brand-soft/50 ${
-                        o.available ? "text-ink" : "text-ink-faint"
+                        option.available ? "text-ink" : "text-ink-faint"
                       }`}
                     >
                       <span className="min-w-0 truncate">
-                        <span className="font-mono tabular-nums text-ink-muted">{o.anzscoCode}</span>
-                        <span className="ml-2">{o.title}</span>
+                        <span className="font-mono tabular-nums text-ink-muted">{option.anzscoCode}</span>
+                        <span className="ml-2">{label}</span>
                       </span>
-                      {!o.available ? <span className="shrink-0 text-xs">No rubric</span> : null}
+                      {!option.available ? <span className="shrink-0 text-xs">No rubric</span> : null}
                     </li>
                   ))
                 ) : (
