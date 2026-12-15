@@ -8,8 +8,14 @@ import {
   type CaseReview,
   type CaseReviewStatus,
   type DurationUnknownFlag,
+  type AssessmentResult,
 } from "@/lib/types";
-import { BusinessDegreeBanner, DurationUnknownBanner } from "./BusinessDegree";
+import {
+  BusinessDegreeBanner,
+  DurationUnknownBanner,
+  ManualReviewBanner,
+} from "./BusinessDegree";
+import { formatPct } from "@/lib/riskDisplay";
 
 const LABEL =
   "text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted";
@@ -41,14 +47,16 @@ function formatWhen(iso: string): string {
 }
 
 /**
- * Step 6 — manual approval. The reviewer picks Approve or Reject, optionally
+ * Step 7 — manual approval. The reviewer picks Approve or Reject, optionally
  * adds a comment, and saves; the decision is stored per case (client).
  */
 export function Step6Approval({
   caseId,
+  assessment,
   onBack,
 }: {
   caseId: string | null;
+  assessment: AssessmentResult | null;
   onBack: () => void;
 }) {
   const [saved, setSaved] = useState<CaseReview | null>(null);
@@ -116,6 +124,7 @@ export function Step6Approval({
   }
 
   const savedStyle = saved ? STATUS_STYLE[saved.status] : null;
+  const belowFloor = assessment?.workflowRouting;
 
   return (
     <div>
@@ -135,6 +144,30 @@ export function Step6Approval({
         <div className="space-y-4">
           {businessDegree ? <BusinessDegreeBanner flag={businessDegree} compact /> : null}
           {durationUnknown ? <DurationUnknownBanner flag={durationUnknown} compact /> : null}
+          {belowFloor?.code === "below_min_confidence" ? (
+            <ManualReviewBanner
+              headline="Manual review required: below the recommendation threshold"
+              body={belowFloor.message}
+              details={[
+                {
+                  label: "Highest occupation match",
+                  value: formatPct(belowFloor.highestConfidence),
+                },
+                { label: "Required threshold", value: `${belowFloor.minConfidence}%` },
+                ...(belowFloor.topScores?.[0]
+                  ? [
+                      {
+                        label: "Top occupation",
+                        value: `${belowFloor.topScores[0].title} · ${belowFloor.topScores[0].anzscoCode} (${formatPct(belowFloor.topScores[0].confidenceScore)})`,
+                      },
+                    ]
+                  : []),
+                ...(belowFloor.factors?.length
+                  ? [{ label: "Contributing factors", value: belowFloor.factors.join(", ") }]
+                  : []),
+              ]}
+            />
+          ) : null}
           {/* Current saved status */}
           <section className={CARD}>
             <p className={`${LABEL} mb-3`}>Current status</p>

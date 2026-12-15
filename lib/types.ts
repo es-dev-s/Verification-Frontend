@@ -842,6 +842,7 @@ export type FamilyAdjustment = {
 /** Occupation an assessor can pick for a manual-review case. */
 /** Assessor check of one ANZSCO (POST /cases/:id/assess/check). Read-only, never saved. */
 export type OccupationCheck = {
+  occupationId: string;
   candidate: AnzscoCandidate;
   track: NonNullable<AnzscoCandidate["track"]> | null;
   trackLabel: string | null;
@@ -995,7 +996,7 @@ export function sourceLabel(
   }
 }
 
-/** Clients list (GET /clients) — one row per case, grouped by the Step 6 decision. */
+/** Clients list (GET /clients) — one row per case, grouped by the Step 7 decision. */
 export type ClientVerification = "approved" | "rejected" | "unverified";
 export type ClientFilter = "all" | ClientVerification;
 
@@ -1012,8 +1013,9 @@ export type ClientSummary = {
   riskLevel: string | null;
   overallPct: number | null;
   documentCount: number;
-  /** Business degree or uncertain duration: the case goes to manual review. */
+  /** Business degree, uncertain duration, or below-floor score: manual review. */
   manualReview?: boolean;
+  workflowRouting?: AssessmentResult["workflowRouting"] | null;
   businessDegree?: BusinessDegreeFlag | null;
   durationUncertain?: DurationUncertainFlag | null;
   durationUnknown?: DurationUnknownFlag | null;

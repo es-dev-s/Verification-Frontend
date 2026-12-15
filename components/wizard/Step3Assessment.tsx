@@ -781,7 +781,7 @@ function CheckResultCard({
           <button
             type="button"
             disabled={continueBusy}
-            onClick={() => onContinue(c.anzscoCode)}
+            onClick={() => onContinue(check.occupationId)}
             className="rounded-full bg-brand px-4 py-2 text-sm font-medium text-white hover:bg-brand-dark disabled:opacity-60"
           >
             {continueBusy ? "Continuing…" : "Continue with this ANZSCO"}

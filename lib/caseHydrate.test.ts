@@ -84,6 +84,11 @@ describe("planHomeBoot", () => {
   it("loads the case in the query and does not plan a create", () => {
     assert.deepEqual(planHomeBoot("?case=case-1"), { action: "load", caseId: "case-1" });
     assert.deepEqual(planHomeBoot("case=case-1"), { action: "load", caseId: "case-1" });
+    assert.deepEqual(planHomeBoot("?case=case-1&step=7"), {
+      action: "load",
+      caseId: "case-1",
+      initialStep: 7,
+    });
   });
 
   it("creates a case only when no case id is present", () => {

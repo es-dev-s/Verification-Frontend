@@ -441,7 +441,7 @@ export async function patchRiskCompetence(
   });
 }
 
-/** Step 6 — saved approve / reject decision (null when still pending). */
+/** Step 7 — saved approve / reject decision (null when still pending). */
 export async function getCaseReview(
   caseId: string,
 ): Promise<{
@@ -452,7 +452,7 @@ export async function getCaseReview(
   return api(`/cases/${caseId}/review`);
 }
 
-/** Save or overwrite the Step 6 decision for this case. */
+/** Save or overwrite the Step 7 decision for this case. */
 export async function saveCaseReview(
   caseId: string,
   body: { status: CaseReviewStatus; comment: string | null },
