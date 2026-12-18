@@ -60,6 +60,8 @@ export function Step2Confirmation({
   onRetryTranscriptData,
   onTranscriptDataChange,
   onCorrect,
+  onSaveCompletionDate,
+  completionDateSaving,
   onEngineeringTitledChange,
   onBack,
   onNext,
@@ -89,6 +91,8 @@ export function Step2Confirmation({
   onRetryTranscriptData: () => void;
   onTranscriptDataChange: (data: TranscriptDataSummary) => void;
   onCorrect: (degreeLevel: DegreeLevel, correction: DurationCorrection) => Promise<void>;
+  onSaveCompletionDate: (degreeLevel: DegreeLevel, completionDate: string | null) => Promise<void>;
+  completionDateSaving: boolean;
   onEngineeringTitledChange: (value: boolean) => void;
   onBack: () => void;
   onNext: () => void;
@@ -139,10 +143,10 @@ export function Step2Confirmation({
   const selectedDurationOk =
     !transcriptData?.qualifications?.length ||
     transcriptData.qualifications
-      .filter((q) => selectedLevels.includes(q.degreeLevel))
+      .filter((q) => selectedLevels.includes(q.degreeLevel) && !q.notUsedForAssessment)
       .every((q) => q.durationCheck.ok);
   const qualificationDetailsReady = qualificationDetailsOk(
-    selectedLevels,
+    selectedLevels.filter((level) => !summaryFor(level)?.notUsedForAssessment),
     (level) => qualifications[level as DegreeLevel]?.degreeTitle,
     (level) => {
       const q = summaryFor(level as DegreeLevel);
@@ -209,7 +213,9 @@ export function Step2Confirmation({
                     />
                   ) : null}
                 </div>
-                {isMissingDegreeTitle(qualifications[block.degreeLevel]?.degreeTitle) ||
+                {summaryFor(block.degreeLevel)?.notUsedForAssessment ? (
+                  <p className="mb-2 text-xs text-ink-muted">Assessment uses the Bachelor’s degree.</p>
+                ) : isMissingDegreeTitle(qualifications[block.degreeLevel]?.degreeTitle) ||
                 isMissingFieldOfStudy(
                   summaryFor(block.degreeLevel)?.fieldOfStudyId,
                   summaryFor(block.degreeLevel)?.fieldOfStudy,
@@ -267,13 +273,20 @@ export function Step2Confirmation({
                     <dd className="font-medium text-ink">
                       {summaryFor(block.degreeLevel)?.fieldOfStudy?.trim() || "—"}
                     </dd>
-                    {summaryFor(block.degreeLevel)?.fieldOfStudyId === "others" ? (
+                    {summaryFor(block.degreeLevel)?.fieldOfStudyId === "others" && !summaryFor(block.degreeLevel)?.notUsedForAssessment ? (
                       <p className="mt-1 rounded-lg bg-[#fff7ed] px-2.5 py-1 text-xs text-[#b45309] ring-1 ring-[#fdba74]/60">
                         Not on the standard list — manual review
                       </p>
                     ) : null}
                   </div>
                 </dl>
+                {summaryFor(block.degreeLevel) ? (
+                  <CompletionDateControl
+                    qualification={summaryFor(block.degreeLevel)!}
+                    saving={completionDateSaving}
+                    onSave={(date) => onSaveCompletionDate(block.degreeLevel, date)}
+                  />
+                ) : null}
               </div>
             ))}
           </div>
@@ -304,6 +317,13 @@ export function Step2Confirmation({
         <h3 className="mb-4 text-base font-semibold text-ink">
           Work experience
         </h3>
+        {transcriptData?.workExperienceEligibility ? (
+          <p className="mb-4 text-sm text-ink-muted">
+            {transcriptData.workExperienceEligibility.from
+              ? `Eligible work experience from ${formatCompletionDate(transcriptData.workExperienceEligibility.from)} · ${transcriptData.workExperienceEligibility.months} calendar months`
+              : "Confirm the degree completion date to calculate eligible work experience."}
+          </p>
+        ) : null}
         <div className="space-y-3">
           {experience.map((row, index) => (
             <div
@@ -438,7 +458,7 @@ function DurationCheckSection({
     onOpenChange: (open: boolean) => void;
   } | null;
 }) {
-  const rows = (data?.qualifications ?? []).filter((q) => selectedLevels.includes(q.degreeLevel));
+  const rows = (data?.qualifications ?? []).filter((q) => selectedLevels.includes(q.degreeLevel) && !q.notUsedForAssessment);
   return (
     <section className="mb-5 rounded-2xl border border-line bg-card p-5 shadow-[0_1px_0_rgba(36,31,42,0.04)]">
       <h3 className="mb-1 text-base font-semibold text-ink">Study duration</h3>
@@ -481,6 +501,101 @@ function DurationCheckSection({
 }
 
 const INPUT = `w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-sm text-ink transition focus:border-brand focus:ring-2 focus:ring-brand-ring/40 ${FOCUS_RING}`;
+
+function formatCompletionDate(date: string): string {
+  const [year, month, day] = date.split("-");
+  if (!month) return year!;
+  return new Intl.DateTimeFormat("en-AU", {
+    year: "numeric",
+    month: "short",
+    ...(day ? { day: "numeric" } : {}),
+    timeZone: "UTC",
+  }).format(new Date(`${year}-${month}-${day ?? "01"}T00:00:00Z`));
+}
+
+function CompletionDateControl({ qualification, saving, onSave }: {
+  qualification: QualificationTranscriptSummary;
+  saving: boolean;
+  onSave: (date: string | null) => Promise<void>;
+}) {
+  const detected = qualification.transcript.completionPeriod;
+  const corrected = qualification.overrides.completionDate;
+  const current = corrected ?? detected;
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(date: string | null) {
+    setError(null);
+    try {
+      await onSave(date);
+      setEditing(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <div className="mt-3 border-t border-line pt-3 text-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-ink-muted">Degree completion date</span>
+        <span className="font-medium text-ink">{current ? formatCompletionDate(current) : "Not found"}</span>
+        {corrected ? <span className="text-xs text-ink-muted">Edited by assessor</span> : null}
+        {!editing ? (
+          <button
+            type="button"
+            disabled={saving}
+            className="text-xs font-medium text-brand hover:text-brand-dark disabled:opacity-50"
+            onClick={() => {
+              setValue(corrected ?? "");
+              setEditing(true);
+            }}
+          >
+            Edit completion date
+          </button>
+        ) : null}
+      </div>
+      {editing ? (
+        <form className="mt-3 space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          void save(value);
+        }}>
+          <label className="block max-w-xs">
+            <span className="mb-1 block font-medium text-ink">Corrected completion date</span>
+            <input
+              type="date"
+              min="1950-01-01"
+              max="2100-12-31"
+              required
+              value={value}
+              disabled={saving}
+              onChange={(event) => setValue(event.target.value)}
+              className={INPUT}
+            />
+          </label>
+          {detected ? <p className="text-xs text-ink-muted">Detected from records · {formatCompletionDate(detected)}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={saving || !value || value === corrected} className={`${BTN_PRIMARY} disabled:opacity-50`}>
+              {saving ? "Saving…" : "Save completion date"}
+            </button>
+            {corrected ? (
+              <button type="button" disabled={saving} className={BTN_SECONDARY} onClick={() => void save(null)}>
+                Clear correction
+              </button>
+            ) : null}
+            <button type="button" disabled={saving} className={BTN_SECONDARY} onClick={() => {
+              setEditing(false);
+              setError(null);
+            }}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : null}
+      {error ? <p role="alert" className="mt-2 text-xs text-[#b45309]">{error}</p> : null}
+    </div>
+  );
+}
 
 function DurationCheckRow({
   q,

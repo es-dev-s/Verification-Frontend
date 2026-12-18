@@ -9,7 +9,7 @@ import type {
   TranscriptDataSummary,
 } from "./types";
 import { emptyExperience, sortDegreeLevels } from "./types";
-import type { WizardStepId } from "./wizard";
+import { manualReviewReason, type WizardStepId } from "./wizard";
 
 const DEGREE_LEVELS: readonly DegreeLevel[] = [
   "diploma",
@@ -235,7 +235,9 @@ export function wizardStepFromCase(input: {
   hasQualifications?: boolean;
   hasAssessment?: boolean;
   hasRisk?: boolean;
+  hasManualReview?: boolean;
 }): WizardStepId {
+  if (input.hasManualReview) return 7;
   const step = typeof input.draftStep === "number" ? input.draftStep : Number(input.draftStep);
   if (Number.isInteger(step) && step >= 1 && step <= 7) return step as WizardStepId;
   if (input.hasRisk) return 6;
@@ -369,6 +371,7 @@ export function hydrateCase(
     hasQualifications: Object.keys(qualifications).length > 0,
     hasAssessment: Boolean(row.assessment),
     hasRisk: Boolean(opts?.hasRisk),
+    hasManualReview: manualReviewReason(row.assessment) != null,
   });
 
   return {

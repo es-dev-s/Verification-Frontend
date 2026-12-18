@@ -1,4 +1,5 @@
 import type {
+  AssessmentResult,
   DegreeLevel,
   ExperienceRow,
   Qualification,
@@ -47,10 +48,28 @@ export const WIZARD_STEPS: WizardStepDef[] = [
   },
   {
     id: 7,
-    title: "7. Approval",
+    title: "7. Final Client Verification",
     description: "Approve or reject with a comment",
   },
 ];
+
+export const MANUAL_REVIEW_REPORT_TEXT = "Manual review was suggested for this client.";
+
+export function manualReviewReason(
+  assessment: Pick<AssessmentResult, "gate1" | "workflowRouting"> | null | undefined,
+): string | null {
+  if (assessment?.gate1?.result === "manual_review") {
+    return assessment.gate1.reason?.trim() || MANUAL_REVIEW_REPORT_TEXT;
+  }
+  const routing = assessment?.workflowRouting;
+  if (routing?.code === "below_min_confidence" && routing.kind === "manual_review") {
+    return `The occupation match is below the minimum confidence of ${routing.minConfidence}%.`;
+  }
+  if (routing?.kind === "manual_review" || routing?.kind === "manual_intervention") {
+    return routing.message?.trim() || MANUAL_REVIEW_REPORT_TEXT;
+  }
+  return null;
+}
 
 export type WizardStepState = "completed" | "active" | "upcoming";
 

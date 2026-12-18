@@ -102,6 +102,7 @@ import { Step5FinalReview } from "@/components/wizard/Step5FinalReview";
 import { Step6Approval } from "@/components/wizard/Step6Approval";
 import {
   isEngineeringRelatedChecked,
+  manualReviewReason,
   type WizardStepId,
 } from "@/lib/wizard";
 import {
@@ -199,6 +200,7 @@ export default function Home() {
     null,
   );
   const [dirty, setDirty] = useState(false);
+  const [completionDateSaving, setCompletionDateSaving] = useState(false);
   const [editedLevels, setEditedLevels] = useState<Partial<Record<DegreeLevel, boolean>>>(
     {},
   );
@@ -253,15 +255,16 @@ export default function Home() {
       }
       setStoredCaseId(result.caseId);
       setCaseId(result.caseId);
+      const manualReview = manualReviewReason(result.payload.assessment) != null;
       applyCase(result.payload, {
-        hasRisk: Boolean(result.risk),
+        hasRisk: !manualReview && Boolean(result.risk),
         restoreStep: true,
       });
-      if (plan.action === "load" && plan.initialStep) {
+      if (!manualReview && plan.action === "load" && plan.initialStep) {
         setWizardStep(plan.initialStep);
       }
       setAssessment(result.payload.assessment ?? null);
-      setRisk(result.risk);
+      setRisk(manualReview ? null : result.risk);
       if (result.transcript) setTranscriptData(result.transcript);
       const chosen = result.risk?.anzscoCode
         ? { anzscoCode: result.risk.anzscoCode, title: result.risk.title ?? "" }
@@ -271,7 +274,7 @@ export default function Home() {
               title: result.payload.assessment.title ?? "",
             }
           : null;
-      if (chosen) setSelectedAnzsco(chosen);
+      setSelectedAnzsco(manualReview ? null : chosen);
     });
     return () => {
       cancelled = true;
@@ -429,19 +432,28 @@ export default function Home() {
     try {
       for (const file of accepted) {
         try {
-          await uploadDocument(
+          const { document: uploaded } = await uploadDocument(
             caseId,
             type,
             file,
             type === "CV" ? null : degreeLevel,
           );
+          // Show the acknowledged file immediately, even if the next poll is slow.
+          if (!uploaded) continue;
+          ++refreshSeq.current;
+          setPayload((prev) => {
+            if (!prev || prev.id !== uploaded.caseId) return prev;
+            const docs = prev.documents.filter((d) =>
+              type === "CV" ? d.type !== "CV" : d.id !== uploaded.id,
+            );
+            return { ...prev, documents: [...docs, uploaded] };
+          });
         } catch (err) {
           errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      await refreshCase();
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
+      // The regular poll also recovers if this refresh fails.
+      void refreshCaseMeta().catch(() => undefined);
     } finally {
       const slotLabel =
         type === "CV" ? "CV" : `${DEGREE_LEVEL_LABELS[degreeLevel!]} ${type === "TRANSCRIPT" ? "transcript" : "certificate"}`;
@@ -739,7 +751,7 @@ export default function Home() {
 
   function selectedQualificationDetailsOk(): boolean {
     return qualificationDetailsOk(
-      selectedLevels,
+      selectedLevels.filter((level) => !transcriptData?.qualifications.find((q) => q.degreeLevel === level)?.notUsedForAssessment),
       (level) => qualifications[level as DegreeLevel]?.degreeTitle,
       (level) => {
         const id = fieldSources.find(
@@ -789,6 +801,15 @@ export default function Home() {
     if (!caseId) return;
     const data = await saveTranscriptOverrides(caseId, { degreeLevel, ...patch });
     setTranscriptData(data);
+  }
+
+  async function onSaveCompletionDate(degreeLevel: DegreeLevel, completionDate: string | null) {
+    setCompletionDateSaving(true);
+    try {
+      await onSaveTranscriptOverrides(degreeLevel, { completionDate });
+    } finally {
+      setCompletionDateSaving(false);
+    }
   }
 
   /** Verify details: save the corrected values, then re-check the durations. */
@@ -852,7 +873,7 @@ export default function Home() {
       setWizardStep(3);
       return null;
     }
-    setWizardStep(4);
+    if (!opts.durationManualReview) setWizardStep(4);
     setSaveMsg(null);
     setAssessError(null);
     setAssessLoading(true);
@@ -861,9 +882,16 @@ export default function Home() {
       setDirty(false);
       const result = await runAssessment(caseId, opts);
       setAssessment(result);
+      if (manualReviewReason(result)) {
+        setRisk(null);
+        setSelectedAnzsco(null);
+        goToReviewStep(7);
+      }
       return result;
     } catch (err) {
-      setAssessError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      if (opts.durationManualReview) setSaveMsg(message);
+      else setAssessError(message);
       return null;
     } finally {
       setAssessLoading(false);
@@ -1021,18 +1049,21 @@ export default function Home() {
   const assessmentDurationBlocked =
     Boolean(transcriptData?.qualifications?.length) &&
     !transcriptData!.qualifications
-      .filter((q) => selectedLevels.includes(q.degreeLevel))
+      .filter((q) => selectedLevels.includes(q.degreeLevel) && !q.notUsedForAssessment)
       .every((q) => q.durationCheck.ok);
   const durationSentToReview = hideAnzscoForDurationUnknown(assessment);
+  const reviewReason = manualReviewReason(assessment);
 
   return (
     <CaseWizardLayout
       currentStep={wizardStep}
       disabledSteps={
-        assessmentDurationBlocked && !durationSentToReview ? [4] : undefined
+        reviewReason ? (durationSentToReview ? [4, 5, 6] : [5, 6])
+          : assessmentDurationBlocked ? [4] : undefined
       }
       disabledReason={
-        assessmentDurationBlocked && !durationSentToReview
+        reviewReason ? "Skipped for manual review."
+          : assessmentDurationBlocked
           ? DURATION_UNCERTAIN_CONTINUE_HINT
           : null
       }
@@ -1041,7 +1072,14 @@ export default function Home() {
         <Step6Approval
           caseId={caseId}
           assessment={assessment}
-          onBack={() => goToReviewStep(6)}
+          onBack={(manualReview) => {
+            if (manualReview) {
+              setWizardStep(3);
+              setSaveMsg(null);
+            } else {
+              goToReviewStep(6);
+            }
+          }}
         />
       ) : wizardStep === 6 ? (
         <Step5FinalReview
@@ -1090,7 +1128,7 @@ export default function Home() {
           }
           onContinueOccupation={(occupationId) =>
             void goToAssessmentStep({ continueOccupation: occupationId }).then((result) => {
-              if (!result) return;
+              if (!result || manualReviewReason(result)) return;
               const selected = result.assessorSelected;
               const locked = selected
                 ? result.candidates?.find(
@@ -1124,7 +1162,7 @@ export default function Home() {
           }
           onConfirmOccupation={(candidate: AnzscoCandidate) => {
             void goToAssessmentStep({ continueOccupation: candidate.anzscoCode }).then((result) => {
-              if (!result || result.workflowRouting?.allowRisk === false) return;
+              if (!result || manualReviewReason(result) || result.workflowRouting?.allowRisk === false) return;
               const locked =
                 result.candidates?.find((c) => c.anzscoCode === result.assessorSelected?.anzscoCode) ??
                 result.candidates?.find((c) => c.anzscoCode === candidate.anzscoCode) ??
@@ -1147,6 +1185,8 @@ export default function Home() {
           onRetryTranscriptData={() => void loadTranscriptData("read")}
           onTranscriptDataChange={setTranscriptData}
           onCorrect={onCorrectDuration}
+          onSaveCompletionDate={onSaveCompletionDate}
+          completionDateSaving={completionDateSaving}
           onEngineeringTitledChange={(v) => void onEngineeringTitledChange(v)}
           onBack={() => {
             setWizardStep(2);
@@ -1154,7 +1194,7 @@ export default function Home() {
           }}
           onNext={() => void goToAssessmentStep()}
           onSendToManualReview={() => void goToAssessmentStep({ durationManualReview: true })}
-          nextBusy={assessLoading}
+          nextBusy={assessLoading || completionDateSaving}
           nonEngineeringFlag={assessment?.gate1?.businessDegree ?? null}
         />
       ) : wizardStep === 2 ? (

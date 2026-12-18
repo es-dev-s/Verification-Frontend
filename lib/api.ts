@@ -1,6 +1,7 @@
 import type {
   CareerEpisode,
   CareerEpisodeEvidence,
+  CaseDocument,
   CasePayload,
   CaseReview,
   CaseReviewStatus,
@@ -73,22 +74,37 @@ export function apiErrorMessage(data: unknown, status: number): string {
  */
 async function api<T>(
   path: string,
-  init: RequestInit & { retry?: boolean } = {},
+  init: RequestInit & { retry?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
-  const { retry, ...requestInit } = init;
+  const { retry, timeoutMs, ...requestInit } = init;
   const headers = new Headers(requestInit.headers);
   headers.set("X-Client-Id", getClientId());
   if (requestInit.body && !(requestInit.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const send = async () => {
-    const res = await fetch(`${API_URL}${path}`, {
-      ...requestInit,
-      headers,
-      cache: requestInit.cache ?? "no-store",
-    });
-    const data: unknown = await res.json().catch(() => ({}));
-    return { status: res.status, ok: res.ok, data };
+    const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : requestInit.signal;
+    try {
+      const res = await fetch(`${API_URL}${path}`, {
+        ...requestInit,
+        headers,
+        signal,
+        cache: requestInit.cache ?? "no-store",
+      });
+      const data: unknown = await res.json().catch((err) => {
+        if (timeoutMs && res.ok) throw new TypeError("Incomplete server response", { cause: err });
+        return {};
+      });
+      if (res.status === 503 && requestInit.body instanceof FormData && retry) {
+        throw new TypeError(apiErrorMessage(data, res.status));
+      }
+      return { status: res.status, ok: res.ok, data };
+    } catch (err) {
+      if (timeoutMs && signal?.aborted) {
+        throw new TypeError("Request timed out. Check the file status before trying again.");
+      }
+      throw err;
+    }
   };
   const repeatable = retry ?? (!requestInit.method || requestInit.method === "GET");
   const res = repeatable ? await withGatewayRetry(send) : await send();
@@ -103,7 +119,7 @@ export async function createCase(): Promise<{ id: string }> {
 }
 
 export async function getCase(caseId: string): Promise<CasePayload> {
-  return api(`/cases/${caseId}`);
+  return api(`/cases/${caseId}`, { timeoutMs: 15_000 });
 }
 
 export async function setOccupation(
@@ -121,7 +137,7 @@ export async function uploadDocument(
   type: DocumentType,
   file: File,
   degreeLevel?: DegreeLevel | null,
-): Promise<{ documentId: string }> {
+): Promise<{ documentId: string; document: CaseDocument }> {
   const form = new FormData();
   form.append("file", file);
   form.append("type", type);
@@ -135,6 +151,9 @@ export async function uploadDocument(
   return api(`/cases/${caseId}/documents?${qs.toString()}`, {
     method: "POST",
     body: form,
+    timeoutMs: 60_000,
+    // Degree uploads deduplicate by content and slot. CV uploads replace the old CV.
+    retry: type !== "CV",
   });
 }
 

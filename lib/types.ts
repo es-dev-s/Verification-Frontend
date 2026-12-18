@@ -314,6 +314,7 @@ export type Gate1Decision = {
   durationUnknown?: DurationUnknownFlag | null;
   /** Field of study is "Others" (reasonCode FIELD_NOT_LISTED). */
   fieldNotListed?: FieldNotListedFlag | null;
+  advancedDiplomaCredit?: true;
   notes: string[];
 };
 
@@ -917,6 +918,7 @@ export function gateBlocksScoring(
   assessment: Pick<AssessmentResult, "gate1" | "assessorSelected"> | null | undefined,
 ): boolean {
   const gate = assessment?.gate1;
+  if (gate?.advancedDiplomaCredit) return true;
   if (!gate || gate.result === "open") return false;
   return !(gate.result === "manual_review" && assessment?.assessorSelected);
 }
@@ -1087,10 +1089,12 @@ export type TranscriptOverrides = {
   finalProject: string | null;
   /** 0–1. */
   engineeringShare: number | null;
+  completionDate?: string | null;
 };
 
 /** Transcript data for one qualification (Transcript data / Verify details). */
 export type QualificationTranscriptSummary = {
+  notUsedForAssessment?: boolean;
   degreeLevel: DegreeLevel;
   title: string | null;
   fieldOfStudy: string | null;
@@ -1106,6 +1110,7 @@ export type QualificationTranscriptSummary = {
   subjectCount: number;
   transcript: {
     countedYears: number | null;
+    completionPeriod?: string | null;
     terms: number | null;
     unit: "semester" | "trimester" | "quarter" | "year" | "calendar" | null;
     confidence: "high" | "medium" | "low";
@@ -1143,6 +1148,7 @@ export type TranscriptDataSummary = {
   subjectCount: number;
   subjectsCurrent: boolean;
   source: string | null;
+  workExperienceEligibility?: { from: string | null; months: number };
   /** True when every qualification has a study duration. */
   durationOk: boolean;
   message: string | null;

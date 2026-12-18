@@ -12,6 +12,7 @@ import {
   wizardStepFromCase,
 } from "./caseHydrate";
 import type { CaseDocument, CasePayload, DegreeLevel, FieldSource } from "./types";
+import { manualReviewReason } from "./wizard";
 
 function doc(partial: Partial<CaseDocument> & Pick<CaseDocument, "id">): CaseDocument {
   return {
@@ -168,6 +169,20 @@ describe("runHomeBoot", () => {
 });
 
 describe("hydrateCase", () => {
+  it("reopens flagged cases at Final Client Verification even with a saved risk step", () => {
+    const cases = [
+      { gate1: { result: "manual_review", reason: "Credit Transfer (CT)" } },
+      { workflowRouting: { kind: "manual_review", code: "below_min_confidence", minConfidence: 50, allowRisk: true, message: "Risk can still run." } },
+      { workflowRouting: { kind: "manual_intervention", code: "closed_track", message: "The chosen track is closed." } },
+    ] as CasePayload["assessment"][];
+    for (const assessment of cases) {
+      const hydrated = hydrateCase(payload({ assessment, draftJson: { wizardStep: 5 } }), { hasRisk: true });
+      assert.equal(hydrated.wizardStep, 7);
+      assert.ok(manualReviewReason(assessment));
+    }
+    assert.match(manualReviewReason(cases[1]) ?? "", /minimum confidence of 50%/);
+    assert.equal(manualReviewReason({ gate1: { result: "not_eligible" } } as CasePayload["assessment"]), null);
+  });
   it("restores files, extracted fields, answers, and the saved step", () => {
     const row = payload({
       draftJson: {
