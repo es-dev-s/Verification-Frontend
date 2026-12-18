@@ -11,6 +11,7 @@ export function AssociateFallbackCard({ fallback }: { fallback: AssociateFallbac
   const closest = fallback.nearMisses.find((n) => n.confidenceScore != null);
   const firstMissing = closest?.missing[0];
   const moreMissing = closest ? closest.missing.length - 1 : 0;
+  
   return (
     <p
       role="note"
