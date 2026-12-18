@@ -1449,6 +1449,7 @@ export function Step3Assessment({
   const durationUnknown = assessment?.gate1?.durationUnknown ?? null;
   const fieldNotListed = assessment?.gate1?.fieldNotListed ?? null;
   const hideAnzsco =
+    assessment?.gate1?.advancedDiplomaCredit ||
     hideAnzscoForBusinessDegree(assessment) ||
     hideAnzscoForDurationUnknown(assessment) ||
     hideAnzscoForFieldNotListed(assessment);

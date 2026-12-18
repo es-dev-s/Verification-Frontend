@@ -10,12 +10,7 @@ import {
   type DurationUnknownFlag,
   type AssessmentResult,
 } from "@/lib/types";
-import {
-  BusinessDegreeBanner,
-  DurationUnknownBanner,
-  ManualReviewBanner,
-} from "./BusinessDegree";
-import { formatPct } from "@/lib/riskDisplay";
+import { MANUAL_REVIEW_REPORT_TEXT, manualReviewReason } from "@/lib/wizard";
 
 const LABEL =
   "text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted";
@@ -57,7 +52,7 @@ export function Step6Approval({
 }: {
   caseId: string | null;
   assessment: AssessmentResult | null;
-  onBack: () => void;
+  onBack: (manualReview: boolean) => void;
 }) {
   const [saved, setSaved] = useState<CaseReview | null>(null);
   const [businessDegree, setBusinessDegree] = useState<BusinessDegreeFlag | null>(null);
@@ -124,15 +119,18 @@ export function Step6Approval({
   }
 
   const savedStyle = saved ? STATUS_STYLE[saved.status] : null;
-  const belowFloor = assessment?.workflowRouting;
+  const reviewReason = manualReviewReason(assessment)
+    ?? durationUnknown?.reasonMessage
+    ?? businessDegree?.reasonMessage
+    ?? businessDegree?.reason;
 
   return (
     <div>
       <header className="mb-7">
         <h1 className="text-[1.75rem] font-semibold tracking-tight text-ink">
-          Approval
+          Final Client Verification
         </h1>
-        <p className="mt-2 max-w-xl text-[0.95rem] leading-relaxed text-ink-muted">
+        <p className="mt-2 max-w-xl text-[0.95rem] leading-relaxed text-ink-muted print:hidden">
           Approve or reject this client&apos;s case and add an optional comment.
           You can change the decision later.
         </p>
@@ -142,31 +140,14 @@ export function Step6Approval({
         <p className="text-sm text-ink-muted">No case is open.</p>
       ) : (
         <div className="space-y-4">
-          {businessDegree ? <BusinessDegreeBanner flag={businessDegree} compact /> : null}
-          {durationUnknown ? <DurationUnknownBanner flag={durationUnknown} compact /> : null}
-          {belowFloor?.code === "below_min_confidence" ? (
-            <ManualReviewBanner
-              headline="Manual review required: below the recommendation threshold"
-              body={belowFloor.message}
-              details={[
-                {
-                  label: "Highest occupation match",
-                  value: formatPct(belowFloor.highestConfidence),
-                },
-                { label: "Required threshold", value: `${belowFloor.minConfidence}%` },
-                ...(belowFloor.topScores?.[0]
-                  ? [
-                      {
-                        label: "Top occupation",
-                        value: `${belowFloor.topScores[0].title} · ${belowFloor.topScores[0].anzscoCode} (${formatPct(belowFloor.topScores[0].confidenceScore)})`,
-                      },
-                    ]
-                  : []),
-                ...(belowFloor.factors?.length
-                  ? [{ label: "Contributing factors", value: belowFloor.factors.join(", ") }]
-                  : []),
-              ]}
-            />
+          {reviewReason ? (
+            <section className={CARD} aria-labelledby="manual-review-report">
+              <h2 id="manual-review-report" className={`${LABEL} mb-3`}>Final verification report</h2>
+              <p className="text-sm font-semibold text-ink">{MANUAL_REVIEW_REPORT_TEXT}</p>
+              {reviewReason !== MANUAL_REVIEW_REPORT_TEXT ? (
+                <p className="mt-2 text-sm text-ink-muted">{reviewReason}</p>
+              ) : null}
+            </section>
           ) : null}
           {/* Current saved status */}
           <section className={CARD}>
@@ -203,7 +184,7 @@ export function Step6Approval({
           </section>
 
           {/* Decision form */}
-          <section className={CARD}>
+          <section className={`${CARD} print:hidden`}>
             <p className={`${LABEL} mb-3`}>Decision</p>
             <div className="grid grid-cols-2 gap-3 sm:max-w-md">
               {(["APPROVED", "REJECTED"] as const).map((status) => {
@@ -278,10 +259,10 @@ export function Step6Approval({
         </div>
       )}
 
-      <div className="mt-8 flex items-center justify-between gap-3">
+      <div className="mt-8 flex items-center justify-between gap-3 print:hidden">
         <button
           type="button"
-          onClick={onBack}
+          onClick={() => onBack(Boolean(reviewReason))}
           className="rounded-full border border-line bg-surface px-5 py-2.5 text-sm font-medium text-ink"
         >
           Back
